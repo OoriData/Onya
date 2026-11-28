@@ -35,8 +35,6 @@ identified assertion and an anonymous one sharing a skeleton and interp collide 
 explicitly permits. Corrected in ``ddl_statements``.
 '''
 
-from __future__ import annotations
-
 import hashlib
 from collections import namedtuple
 from dataclasses import dataclass

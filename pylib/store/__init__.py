@@ -23,8 +23,6 @@ from an in-memory graph union (``onya.graph.graph.union``).
         g = await store.get('http://example.org/g')
 '''
 
-from __future__ import annotations
-
 from onya.graph import AssertionIdConflict, GraphMergeError
 
 from onya.store.base import (

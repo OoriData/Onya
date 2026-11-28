@@ -17,8 +17,6 @@ in-process with ``onya.query``'s scorer over SQL-filtered candidate rows — not
 schema, skeleton hashing, and write-path merge algorithm are shared with PostgreSQL in ``onya.store._relational``.
 '''
 
-from __future__ import annotations
-
 import asyncio
 import sqlite3
 
@@ -55,22 +53,26 @@ class SqliteStore:
     # --- construction / lifecycle ---------------------------------------------------
 
     @classmethod
-    async def from_url(cls, url: str) -> 'SqliteStore':
+    async def from_url(cls, url: str) -> SqliteStore:
         path = _url_to_path(url)
 
         def _open() -> sqlite3.Connection:
             conn = sqlite3.connect(path, check_same_thread=False)
-            conn.execute('PRAGMA journal_mode=WAL')
-            conn.execute('PRAGMA foreign_keys=ON')
-            cur = conn.cursor()
-            rel.ensure_schema(cur, cls.dialect)
-            conn.commit()
+            try:
+                conn.execute('PRAGMA journal_mode=WAL')
+                conn.execute('PRAGMA foreign_keys=ON')
+                cur = conn.cursor()
+                rel.ensure_schema(cur, cls.dialect)
+                conn.commit()
+            except BaseException:  # e.g. UnknownSchemaVersion: don't leave the file open (and locked) behind us
+                conn.close()
+                raise
             return conn
 
         conn = await asyncio.to_thread(_open)
         return cls(conn)
 
-    async def __aenter__(self) -> 'SqliteStore':
+    async def __aenter__(self) -> SqliteStore:
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -194,7 +196,7 @@ class SqliteStore:
                       precedence=None, prefer_confidence: bool = False):
         str_names = [str(n) for n in names]
         gpks = await self._run(_resolve_graph_pks, str_names)
-        gpk_to_name = dict(zip(gpks, str_names))
+        gpk_to_name = dict(zip(gpks, str_names, strict=True))
         is_single = rel.normalize_cardinality_predicate(single_cardinality)
         resolved_key = key if key is not None else rel.make_overlay_key(
             precedence=[str(p) for p in precedence] if precedence is not None else None,
@@ -294,9 +296,15 @@ def _build_graph(cur, gpk: int, node_idents: set[int] | None = None) -> graph:
         wanted_npks.add(npk)
         if nid not in g.nodes:
             g.node(I(nid))
-    for npk in wanted_npks:
-        cur.execute('SELECT type_iri FROM onya_node_type WHERE node_pk = ?', (npk,))
-        for (t,) in cur.fetchall():
+    # one query for every node's types, not one per node
+    cur.execute(
+        'SELECT nt.node_pk, nt.type_iri FROM onya_node_type nt'
+        ' JOIN onya_node n ON n.node_pk = nt.node_pk'
+        ' JOIN onya_ident i ON i.ident_pk = n.ident_pk WHERE i.graph_pk = ?',
+        (gpk,),
+    )
+    for npk, t in cur.fetchall():
+        if npk in wanted_npks:
             g[I(id_by_npk[npk])].types.add(I(t))
 
     # assertions in pk order (parents precede children, matching the write path)

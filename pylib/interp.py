@@ -16,8 +16,6 @@ interpretation IRIs (via `@as` / `@interpretations`); converting or validating w
 is entirely the application's choice, expressed through the functions below.
 '''
 
-from __future__ import annotations
-
 import re
 import datetime as _datetime
 from dataclasses import dataclass, field
@@ -144,8 +142,8 @@ class _Number:
             return int(value)
         try:
             return Decimal(value)
-        except InvalidOperation:  # pragma: no cover - guarded by check()
-            raise InterpretationError(value, self.iri, message=f'{value!r} is not a number')
+        except InvalidOperation as e:  # pragma: no cover - guarded by check()
+            raise InterpretationError(value, self.iri, message=f'{value!r} is not a number') from e
 
     def from_python(self, obj) -> str:
         if isinstance(obj, bool):  # bool is an int subclass; refuse it as a number
@@ -211,8 +209,8 @@ class _Datetime:
     def to_python(self, value: str):
         try:
             return self._parse(value)
-        except ValueError:
-            raise InterpretationError(value, self.iri, message=f'{value!r} is not ISO 8601 date/datetime')
+        except ValueError as e:
+            raise InterpretationError(value, self.iri, message=f'{value!r} is not ISO 8601 date/datetime') from e
 
     def from_python(self, obj) -> str:
         if isinstance(obj, (_datetime.date, _datetime.datetime)):

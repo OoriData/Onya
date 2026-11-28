@@ -22,8 +22,6 @@ caller-authored (unlike the parser-generated `@source`); they are ordinary reser
 assertions, authorable directly in Onya Literate or via `add_edge`/`add_property`.
 '''
 
-from __future__ import annotations
-
 from dataclasses import dataclass
 
 from onya.graph import edge

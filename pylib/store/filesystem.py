@@ -21,13 +21,13 @@ backend**, not a contended one — for real concurrency reach for SQLite or Post
 Writes are atomic (temp file + ``os.replace``).
 '''
 
-from __future__ import annotations
-
 import asyncio
+import contextlib
 import hashlib
 import io
 import os
 import re
+import secrets
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -86,12 +86,12 @@ class FileStore:
     # --- construction / lifecycle ---------------------------------------------------
 
     @classmethod
-    async def from_url(cls, url: str) -> 'FileStore':
+    async def from_url(cls, url: str) -> FileStore:
         root = _url_to_root(url)
         await asyncio.to_thread(root.mkdir, parents=True, exist_ok=True)
         return cls(root)
 
-    async def __aenter__(self) -> 'FileStore':
+    async def __aenter__(self) -> FileStore:
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -191,16 +191,23 @@ class FileStore:
 
     @staticmethod
     def _release_lock(lock: Path) -> None:
-        try:
+        with contextlib.suppress(FileNotFoundError):  # a lost lock: nothing to release
             lock.unlink()
-        except FileNotFoundError:  # pragma: no cover - lost lock; nothing to release
-            pass
 
     @staticmethod
     def _atomic_write(path: Path, text: str) -> None:
-        tmp = path.with_name(path.name + f'.tmp-{os.getpid()}')
-        tmp.write_text(text, encoding='utf-8')
-        os.replace(tmp, path)  # atomic on POSIX and Windows for same-dir replace
+        # A name no one can predict, created exclusively (`O_EXCL` also refuses to follow a symlink planted at it), with
+        # the default permissions a plain `open(..., 'w')` would give.
+        tmp = path.with_name(f'{path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                f.write(text)
+            os.replace(tmp, path)  # atomic on POSIX and Windows for same-dir replace
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                tmp.unlink()  # don't leave a half-written temp file behind
+            raise
 
     # --- blocking put implementation (runs in a worker thread) ----------------------
 

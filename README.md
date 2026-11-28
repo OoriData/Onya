@@ -137,7 +137,7 @@ The design rationale is in
 
 [![PyPI - Version](https://img.shields.io/pypi/v/onya.svg)](https://pypi.org/project/Onya) [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/onya.svg)](https://pypi.org/project/Onya)
 
-Requires Python 3.12 or later. The package is still in active development, so you can install directly from source:
+Requires Python 3.14 or later. The package is still in active development, so you can install directly from source:
 
 ```
 git clone https://github.com/OoriData/Onya.git

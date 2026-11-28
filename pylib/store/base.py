@@ -22,8 +22,6 @@ abstraction):
 capability question we want to answer.
 '''
 
-from __future__ import annotations
-
 from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -89,7 +87,7 @@ class GraphStore(Protocol):
         '''Async-iterate the names of the graphs this store holds.'''
         ...
 
-    async def __aenter__(self) -> 'GraphStore': ...
+    async def __aenter__(self) -> GraphStore: ...
     async def __aexit__(self, *exc) -> None: ...
 
 

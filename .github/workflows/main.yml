@@ -1,16 +1,25 @@
 name: Onya CI
 
+# Only `push` and `pull_request`: a fork's PR runs with a read-only token and no secrets. Never `pull_request_target`,
+# `issue_comment` or `workflow_run` here (they run with write access and secrets; see the PSF's "De-fanging dangerous
+# triggers in GitHub Actions").
 on: [push, pull_request]
+
+# Least privilege: nothing here writes to the repository.
+permissions:
+  contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.14"]
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false  # the job never pushes, so don't leave the token in .git/config
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
@@ -29,9 +38,9 @@ jobs:
       - name: Lint with ruff
         run: |
           # Stop the build if there are Python syntax errors or undefined names
-          ruff check --select=E9,F63,F7,F82 --target-version=py312 .
+          ruff check --select=E9,F63,F7,F82 --target-version=py314 .
           # Run default ruff checks
-          ruff check --target-version=py312 .
+          ruff check --target-version=py314 .
 
       - name: Test with pytest
         run: |

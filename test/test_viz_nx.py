@@ -11,7 +11,7 @@ from io import StringIO
 
 import pytest
 
-networkx = pytest.importorskip('networkx')  # noqa: E402 - skip the whole module without the extra
+networkx = pytest.importorskip('networkx')  # skip the whole module without the extra
 
 from amara.iri import I  # noqa: E402
 

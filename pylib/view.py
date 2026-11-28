@@ -64,8 +64,6 @@ Removed in 0.7.0 (deprecated since 0.5.1): the display-string spec key `label =`
 output key `'label'` is `'title'`.
 '''
 
-from __future__ import annotations
-
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field as dc_field
@@ -134,8 +132,8 @@ class Follow:
     inbound: bool = False
     show: tuple[Field, ...] | None = None
     title: tuple[str, ...] | None = None
-    follow: tuple['Follow', ...] = ()
-    edge_props: tuple['Field | Follow', ...] = ()
+    follow: tuple[Follow, ...] = ()
+    edge_props: tuple[Field | Follow, ...] = ()
     limit: int | None = None
     order_by: str | None = None
     desc: bool = False
@@ -223,11 +221,11 @@ def _load_title(d: Mapping, where: str) -> tuple[str, ...] | None:
     return None if 'title' not in d else _as_tuple(d['title'])
 
 
-def _default_name(f: 'Follow') -> str:
+def _default_name(f: Follow) -> str:
     return f'^{f.label}' if f.inbound else f.label
 
 
-def _describe_follow(f: 'Follow') -> str:
+def _describe_follow(f: Follow) -> str:
     return f'`{"inbound" if f.inbound else "edge"} = "{f.label}"`'
 
 
@@ -238,7 +236,7 @@ def _free_name(base: str, taken: set, *, numbered: bool = False) -> str:
     return next(c for c in candidates if c not in RESERVED_KEYS and c not in taken)
 
 
-def _check_names(follows: Iterable['Follow'], where: str) -> None:
+def _check_names(follows: Iterable[Follow], where: str) -> None:
     '''
     Follow results become keys of the output item, so their names must not shadow the item's
     own keys, nor each other. Errors say where the name came from and suggest a free one.
@@ -522,7 +520,7 @@ class _Projector:
                         break
                     parts[ph] = str(v)
                 if ok:
-                    return _PLACEHOLDER.sub(lambda m: parts[m.group(1)], cand)
+                    return _PLACEHOLDER.sub(lambda m, parts=parts: parts[m.group(1)], cand)
             else:
                 v = self.first(container, cand, fields)
                 if v is not None:

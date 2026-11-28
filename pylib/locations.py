@@ -31,7 +31,7 @@ class Location:
 NOT_TRACKED = '(location not tracked)'
 
 
-def describe(location: 'Location | None') -> str:
+def describe(location: Location | None) -> str:
     '''`location` as a short suffix for a diagnostic message: `(at doc:12)`, or `(location not tracked)`.'''
     return f'(at {location})' if location is not None else NOT_TRACKED
 
@@ -67,7 +67,7 @@ class Locations:
     def __len__(self) -> int:
         return len(self._table)
 
-    def update(self, other: 'Locations') -> None:
+    def update(self, other: Locations) -> None:
         for obj, loc in other._table.values():
             self.add(obj, loc)
 

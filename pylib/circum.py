@@ -38,6 +38,7 @@ from onya.interp import DEFAULT, InterpretationError
 from onya.locations import describe
 from onya.ordering import OrderingError, ordered
 from onya.shape import Finding, PropertyShape, Shapes, load_shapes
+from onya.util import local_name as _local
 from onya.terms import (
     ONYA_ASOF, ONYA_CIRCUMQUERY, ONYA_CLASS, ONYA_COLUMN, ONYA_DOCUMENT, ONYA_INTERP, ONYA_LABEL, ONYA_METHOD_REL,
     ONYA_PROPERTY, ONYA_QUERYDETAIL, ONYA_REASON, ONYA_RETENTION, ONYA_SENSITIVITY, ONYA_SIDECAR, ONYA_SOURCE_REL,
@@ -184,10 +185,6 @@ class Projection:
                               'build the Projection with foreign_keys=False') from e
         by_name = {t.name: t for t in self.tables}
         return [by_name[n] for n in order]
-
-
-def _local(iri) -> str:
-    return re.split(r'[/#]', str(iri).rstrip('/#'))[-1]
 
 
 def _snake(name: str) -> str:
@@ -378,7 +375,7 @@ def _utc(v) -> _dt.datetime:
     '''A date or datetime as an aware UTC datetime: a column of timestamptz has no naive values.'''
     if not isinstance(v, _dt.datetime):
         v = _dt.datetime(v.year, v.month, v.day)
-    return v.replace(tzinfo=_dt.timezone.utc) if v.tzinfo is None else v.astimezone(_dt.timezone.utc)
+    return v.replace(tzinfo=_dt.UTC) if v.tzinfo is None else v.astimezone(_dt.UTC)
 
 
 def _coerce(col, value):
@@ -532,12 +529,12 @@ def _nested_value(g, registry, col, a):
 
 def _content(t: Table, row: tuple) -> tuple:
     '''A child row without its owner and key: the value and attributes, which are what can disagree.'''
-    return tuple(v for c, v in zip(t.columns, row) if c.name not in t.key)
+    return tuple(v for c, v in zip(t.columns, row, strict=False) if c.name not in t.key)
 
 
 def _key_text(t: Table, key: tuple) -> str:
     '''`period='2026', unit='hour'`: a child table's key, past the owner, as a reader would say it.'''
-    return ', '.join(f'{n}={v!r}' for n, v in zip(t.key[1:], key[1:]))
+    return ', '.join(f'{n}={v!r}' for n, v in zip(t.key[1:], key[1:], strict=True))
 
 
 def _ordered_or_sorted(n, col, found, bad):
@@ -747,7 +744,7 @@ async def materialize(target, p: Projection, g, *, nodes=None, registry=DEFAULT)
     data = rows(p, g, nodes=nodes, registry=registry)
     wanted = None if nodes is None else {str(g.resolve(n)) for n in nodes}
     report = Report(graph_digest=digest(g))
-    now = _dt.datetime.now(_dt.timezone.utc)
+    now = _dt.datetime.now(_dt.UTC)
     async with _target(target) as be:
         async with be.transaction():
             have = await be.tables()
@@ -760,8 +757,9 @@ async def materialize(target, p: Projection, g, *, nodes=None, registry=DEFAULT)
             for t in p.ordered_tables():
                 stats = await _sync_table(be, t, data[t.name], wanted, now)
                 report.tables[t.name] = stats
+                totals = (report.inserted, report.updated, report.unchanged, report.deleted)
                 report.inserted, report.updated, report.unchanged, report.deleted = (
-                    a + b for a, b in zip((report.inserted, report.updated, report.unchanged, report.deleted), stats))
+                    a + b for a, b in zip(totals, stats, strict=True))
             marks = _marks(be, 7)
             await be.execute(f'INSERT INTO {RUNS_TABLE} VALUES ({", ".join(marks)})', (
                 now.isoformat() if be.dialect == 'sqlite' else now, p.name, report.graph_digest,
@@ -831,20 +829,21 @@ async def _sync_table(be, t: Table, new: list, wanted, now) -> tuple:
         old = stored.get(key(r))
         if old is None:
             ins.append(r)
-        elif all(_norm(cols[n], a) == _norm(cols[n], b) for n, a, b in zip(names, old, r)):
+        elif all(_norm(cols[n], a) == _norm(cols[n], b) for n, a, b in zip(names, old, r, strict=False)):
             same += 1
         else:
             upd.append(r)
     dele = [k for k in stored if k not in wanted_keys]
-    enc = lambda r: tuple(be.encode(cols[n], v) for n, v in zip(names, r))  # noqa: E731
+    enc = lambda r: tuple(be.encode(cols[n], v) for n, v in zip(names, r, strict=False))  # noqa: E731
     stamp = be.encode(_UPDATED_COLUMN, now)
     nonkey = [n for n in names if n not in t.key]
     if dele:
-        cond = ' AND '.join(f'{_q(k)} = {m}' for k, m in zip(t.key, _marks(be, len(t.key))))
+        cond = ' AND '.join(f'{_q(k)} = {m}' for k, m in zip(t.key, _marks(be, len(t.key)), strict=True))
         await be.executemany(f'DELETE FROM {_q(t.name)} WHERE {cond}', [k for k in dele])
     if upd and nonkey:
-        sets = ', '.join(f'{_q(n)} = {m}' for n, m in zip([*nonkey, UPDATED], _marks(be, len(nonkey) + 1)))
-        cond = ' AND '.join(f'{_q(k)} = {m}' for k, m in zip(t.key, _marks(be, len(t.key), len(nonkey) + 2)))
+        sets = ', '.join(f'{_q(n)} = {m}' for n, m in zip([*nonkey, UPDATED], _marks(be, len(nonkey) + 1), strict=True))
+        where_marks = _marks(be, len(t.key), len(nonkey) + 2)
+        cond = ' AND '.join(f'{_q(k)} = {m}' for k, m in zip(t.key, where_marks, strict=True))
         await be.executemany(f'UPDATE {_q(t.name)} SET {sets} WHERE {cond}', [
             (*(enc(r)[names.index(n)] for n in nonkey), stamp, *(enc(r)[i] for i in kix)) for r in upd])
     if ins:
@@ -864,7 +863,7 @@ async def last_run(target, p: Projection | str) -> dict | None:
     if not found:
         return None
     keys = ('run_at', 'projection', 'graph_digest', 'inserted', 'updated', 'unchanged', 'deleted')
-    return dict(zip(keys, found[0]))
+    return dict(zip(keys, found[0], strict=True))
 
 
 # --- the read side: circumstances held elsewhere, shown in a view ----------------------------
@@ -890,7 +889,7 @@ class CircumDerivedError(CircumError, TransientError):
 class CircumProperty:
     '''A `@Property` whose values are held in `sidecar`. `detail` is the nested `@queryDetail`, opaque to Onya.'''
     label: object  # the label IRI (the declaration's node id)
-    sidecar: 'Sidecar'
+    sidecar: Sidecar
     detail: str | None = None
     shape: PropertyShape | None = None  # what `onya.shape` makes of the same declaration
 
@@ -1055,7 +1054,7 @@ def _asof(v=None) -> str:
     '''ISO 8601 UTC, to the second, for `@asOf`: `v` a datetime, date or string; None is now.'''
     if isinstance(v, str):
         return v
-    v = _dt.datetime.now(_dt.timezone.utc) if v is None else _utc(v)
+    v = _dt.datetime.now(_dt.UTC) if v is None else _utc(v)
     return v.isoformat(timespec='seconds').replace('+00:00', 'Z')
 
 
@@ -1583,7 +1582,7 @@ def _writer(p: Projection, t: Table, col: Column):
 
     async def write(rows, ctx):
         _check_sidecar(ctx, root)
-        now = _dt.datetime.now(_dt.timezone.utc)
+        now = _dt.datetime.now(_dt.UTC)
         async with _target(ctx.conn) as be:
             stamp = be.encode(_UPDATED_COLUMN, now)
             async with be.transaction():
@@ -1649,11 +1648,11 @@ async def _write_keyed(be, root, t, values, extras, missing, stamp) -> None:
     names = [c.name for c in t.columns]
     cols = {c.name: c for c in t.columns}
     kix = [names.index(k) for k in t.key]
-    norm = lambda r: tuple(_norm(cols[n], v) for n, v in zip(names, r))  # noqa: E731
+    norm = lambda r: tuple(_norm(cols[n], v) for n, v in zip(names, r, strict=False))  # noqa: E731
     have = {tuple(norm(r)[i] for i in kix): norm(r) for r in await _fetch_in(be, t, list(values))}
     new, seen, conflicts = [], {}, []
     for s in sorted(values):
-        for v, ex in zip(values[s], extras[s]):
+        for v, ex in zip(values[s], extras[s], strict=True):
             row = (s, v, *ex)
             r = norm(row)
             k = tuple(r[i] for i in kix)
@@ -1672,7 +1671,8 @@ async def _write_keyed(be, root, t, values, extras, missing, stamp) -> None:
     if new:
         await be.executemany(f'INSERT INTO {_q(t.name)} ({", ".join(map(_q, [*names, UPDATED]))}) '
                              f'VALUES ({", ".join(_marks(be, len(names) + 1))})',
-                             [(*(be.encode(cols[n], v) for n, v in zip(names, row)), stamp) for row in new])
+                             [(*(be.encode(cols[n], v) for n, v in zip(names, row, strict=False)), stamp)
+                              for row in new])
 
 
 def table_writers(p: Projection) -> dict:

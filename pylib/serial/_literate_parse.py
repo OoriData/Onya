@@ -150,7 +150,7 @@ class _Cancel:
 _CANCEL = _Cancel()
 
 
-def _resolve_interp(raw, doc: 'doc_info'):
+def _resolve_interp(raw, doc: doc_info):
     '''
     Resolve an interpretation name (the RHS of `@as` or an `@interpretations` line) to an
     IRI, or to `_CANCEL` for the bare name `none`. Reserved bare names resolve into the
@@ -168,7 +168,7 @@ def _resolve_interp(raw, doc: 'doc_info'):
     return expand_iri(name, None, doc=doc)
 
 
-def _resolve_interp_defaults(doc: 'doc_info') -> None:
+def _resolve_interp_defaults(doc: doc_info) -> None:
     '''
     Resolve a docheader `@interpretations` stanza's raw (label, interp-name) pairs into
     `doc.interp_defaults` (resolved label IRI -> interp IRI or `_CANCEL`). Labels resolve
@@ -333,7 +333,7 @@ class _Tracker:
         self.source = source
         self.table = Locations()
 
-    def add(self, obj, loc: int | None, doc: 'doc_info', *, first: bool = False) -> None:
+    def add(self, obj, loc: int | None, doc: doc_info, *, first: bool = False) -> None:
         if loc is None:
             return
         lineno = bisect_right(self.starts, loc)
@@ -341,14 +341,14 @@ class _Tracker:
         self.table.add(obj, Location(doc.iri, lineno, line, self.source), first=first)
 
 
-def _lineno_of(doc: 'doc_info', loc: int | None) -> int | None:
+def _lineno_of(doc: doc_info, loc: int | None) -> int | None:
     '''The line number of character offset `loc` in the text being parsed, or None when unknown.'''
     if loc is None or doc.text is None:
         return None
     return doc.text.count('\n', 0, loc) + 1
 
 
-def _line_note(doc: 'doc_info', loc: int | None) -> str:
+def _line_note(doc: doc_info, loc: int | None) -> str:
     '''` (line N)` for offset `loc`, or '' when unknown.'''
     n = _lineno_of(doc, loc)
     return f' (line {n})' if n is not None else ''
@@ -361,9 +361,25 @@ class _InlineId(str):
 # Trailing `[=name]` on an unquoted value: the value must be non-empty and separated by whitespace,
 # so a value that is itself `[=x]` stays literal text (quote a value to keep a literal `[=x]` suffix).
 _INLINE_ID_SUFFIX = re.compile(r'^(.*\S)\s+\[=([^\]\s]+)\]$')
-# Trailing HTML comments on an unquoted value. Comments never appear in the graph (SPEC: Comments);
-# quoted and `<IRI>` values already drop theirs in the grammar, but a rest-of-line value kept them.
-_TRAILING_COMMENTS = re.compile(r'(?:\s*<!--.*?-->)+\s*$', re.DOTALL)
+
+
+def _strip_trailing_comments(value: str) -> str:
+    '''
+    `value` without its trailing HTML comments. Comments never appear in the graph (SPEC: Comments); quoted and
+    `<IRI>` values already drop theirs in the grammar, but a rest-of-line value kept them.
+
+    Linear in the length of `value`. The regex this replaces, `(?:\\s*<!--.*?-->)+\\s*$`, rescanned to the end of the
+    string from every `<!--`, so a line of unclosed `<!--`s took quadratic time (a parser hang on untrusted input).
+    Same result: when the value ends in `-->` (ignoring trailing whitespace), everything from the first `<!--`
+    that leaves room for a closing `-->` after it, and the whitespace before it, goes.
+    '''
+    end = len(value.rstrip())
+    if not value.startswith('-->', end - 3):
+        return value
+    start = value.find('<!--')
+    if start == -1 or start + 7 > end:  # `<!--` and `-->` need 7 characters, and a later `<!--` has less room
+        return value
+    return value[:start].rstrip()
 
 @dataclass
 class ParseResult:
@@ -677,7 +693,7 @@ def _make_value(string, location, tokens):
         if folded and str(val) in folded:  # an indented-continuation value (see `_fold_continuations`)
             val = LITERAL(folded[str(val)])
     elif isinstance(val, str):
-        val = _TRAILING_COMMENTS.sub('', val).strip()
+        val = _strip_trailing_comments(val).strip()
         typeindic = value_type.UNKNOWN_VAL
         if (m := _INLINE_ID_SUFFIX.match(val)) is not None:  # unquoted value with a `[=name]` suffix
             val, inline_id = m.group(1), m.group(2)
@@ -724,18 +740,33 @@ BAD_EDGE_ARROWS = {
 _BAD_ARROW_RE = re.compile('|'.join(re.escape(a) for a in sorted(BAD_EDGE_ARROWS, key=len, reverse=True)))
 
 
-_COMMENT_SPAN = re.compile(r'(<!--.*?-->)', re.DOTALL)
+def _comment_spans(line: str):
+    '''`(start, end)` of each HTML comment in `line`, in order (an unclosed `<!--` is not one). Linear: after a
+    `<!--` with no `-->` after it, no later `<!--` can have one either, so the scan stops.'''
+    i = 0
+    while (a := line.find('<!--', i)) != -1:
+        if (b := line.find('-->', a + 4)) == -1:
+            return
+        yield a, b + 3
+        i = b + 3
 
 
 def _outside_comments(line: str) -> str:
     '''`line` with its HTML comments blanked, so a comment's closing `-->` is never read as an arrow.'''
-    return _COMMENT_SPAN.sub(lambda m: ' ' * len(m.group(0)), line)
+    out, last = [], 0
+    for a, b in _comment_spans(line):
+        out += [line[last:a], ' ' * (b - a)]
+        last = b
+    return ''.join(out) + line[last:]
 
 
 def _fix_arrows(line: str) -> str:
     '''Rewrite stray arrows to `->`, leaving HTML comments (and their `-->`) intact.'''
-    return ''.join(part if _COMMENT_SPAN.fullmatch(part) else _BAD_ARROW_RE.sub('->', part)
-                   for part in _COMMENT_SPAN.split(line))
+    out, last = [], 0
+    for a, b in _comment_spans(line):
+        out += [_BAD_ARROW_RE.sub('->', line[last:a]), line[a:b]]
+        last = b
+    return ''.join(out) + _BAD_ARROW_RE.sub('->', line[last:])
 
 
 def _describe_bad_arrow(arrow: str) -> str:
@@ -944,7 +975,7 @@ def _indent_of(line: str) -> int:
     return len(line) - len(line.lstrip(' \t'))
 
 
-def _continuation_error(msg: str, lineno: int, line: str) -> 'LiterateSyntaxError':
+def _continuation_error(msg: str, lineno: int, line: str) -> LiterateSyntaxError:
     return LiterateSyntaxError(f'line {lineno}: {msg}', lineno=lineno, line=line, category='continuation')
 
 

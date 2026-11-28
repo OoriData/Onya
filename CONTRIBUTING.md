@@ -266,8 +266,8 @@ The repository includes two workflows:
 
 ### 1. CI Workflow (`.github/workflows/main.yml`)
 
-Runs automatically on every push and pull request. It:
-- Tests on Python 3.12 and 3.13
+Runs automatically on every push and pull request. It uses only those two triggers, with a read-only token: never add `pull_request_target`, `issue_comment` or `workflow_run` here, because they run with write access and secrets for anyone who can open a pull request or comment. It:
+- Tests on Python 3.14
 - Installs test dependencies (`pytest-asyncio`, `hypothesis`) alongside `ruff`/`pytest`
 - Runs ruff linting
 - Runs the pytest suite with `-m "not integration"` (no live database required)

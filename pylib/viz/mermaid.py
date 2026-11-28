@@ -27,8 +27,6 @@ You can quickly view Mermaid diagrams in your browser by pasting the output
 into an online editor like https://mermaid.live/
 '''
 
-from __future__ import annotations
-
 import sys
 
 from onya.util import compact_iri, shorten_node_id

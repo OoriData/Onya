@@ -22,8 +22,6 @@ The schema, skeleton hashing, and the interp-amendment decision are shared with 
 differs here. SQLite is the tested proving ground for the projection's semantics.
 '''
 
-from __future__ import annotations
-
 import logging
 import re
 
@@ -70,7 +68,7 @@ class PostgresStore:
 
     @classmethod
     async def from_url(cls, url: str, *, min_size: int | None = None, max_size: int | None = None,
-                       **pool_options) -> 'PostgresStore':
+                       **pool_options) -> PostgresStore:
         '''
         Open a pool on ``url`` (``min_size`` / ``max_size`` and any other ``asyncpg.create_pool`` option are
         passed through: behind a session-mode pooler, ``max_size`` must stay under its cap) and a store on it.
@@ -92,7 +90,7 @@ class PostgresStore:
             raise
 
     @classmethod
-    async def from_pool(cls, pool, *, ensure: bool = True, owns_pool: bool = False) -> 'PostgresStore':
+    async def from_pool(cls, pool, *, ensure: bool = True, owns_pool: bool = False) -> PostgresStore:
         '''
         A store on an asyncpg pool the caller made, for when ``connect`` can't build the pool (a size the
         pooler allows, its own ``init`` or ``ssl`` settings). The caller keeps the pool: closing the store
@@ -119,7 +117,7 @@ class PostgresStore:
         store_cls = PostgresGraphQueryStore if has_pgq else cls
         return store_cls(pool, major, has_trgm=trgm is not None, owns_pool=owns_pool, trgm_schema=trgm)
 
-    async def __aenter__(self) -> 'PostgresStore':
+    async def __aenter__(self) -> PostgresStore:
         return self
 
     async def __aexit__(self, *exc) -> None:
@@ -258,7 +256,7 @@ class PostgresStore:
         str_names = [str(n) for n in names]
         async with self._pool.acquire() as conn:
             gpks = await _resolve_graph_pks(conn, str_names)
-            gpk_to_name = dict(zip(gpks, str_names))
+            gpk_to_name = dict(zip(gpks, str_names, strict=True))
             is_single = rel.normalize_cardinality_predicate(single_cardinality)
             resolved_key = key if key is not None else rel.make_overlay_key(
                 precedence=[str(p) for p in precedence] if precedence is not None else None,
@@ -912,10 +910,13 @@ async def _build_graph(conn, gpk: int, node_idents: set[int] | None = None) -> g
         wanted_npks.add(r['node_pk'])
         if nid not in g.nodes:
             g.node(I(nid))
-    for npk in wanted_npks:
-        trows = await conn.fetch('SELECT type_iri FROM onya_node_type WHERE node_pk = $1', npk)
-        for tr in trows:
-            g[I(id_by_npk[npk])].types.add(I(tr['type_iri']))
+    # one query for every node's types, not one per node (a round trip each, on PostgreSQL)
+    for tr in await conn.fetch(
+            'SELECT nt.node_pk, nt.type_iri FROM onya_node_type nt'
+            ' JOIN onya_node n ON n.node_pk = nt.node_pk'
+            ' JOIN onya_ident i ON i.ident_pk = n.ident_pk WHERE i.graph_pk = $1', gpk):
+        if tr['node_pk'] in wanted_npks:
+            g[I(id_by_npk[tr['node_pk']])].types.add(I(tr['type_iri']))
 
     arows = await conn.fetch(
         'SELECT assertion_pk, kind, origin_node, origin_assertion, label, target_ident,'

@@ -213,7 +213,7 @@ def _local_name(iri: str, prefixes: dict[str, str] | None) -> str:
         from onya.util import compact_iri
         try:
             return compact_iri(iri, prefixes)
-        except Exception:  # noqa: BLE001 — display path must never break a render
+        except Exception:  # display path must never break a render
             pass
     return iri.rstrip('/').rsplit('/', 1)[-1].rsplit('#', 1)[-1] or iri
 

@@ -10,15 +10,13 @@ authors = [
     {name = 'Uche Ogbuji', email = 'uche@ogbuji.net'},
 ]
 license = {text = 'Apache-2.0'}
-requires-python = '>=3.12'
+requires-python = '>=3.14'
 keywords = ['web', 'data', 'graph', 'rdf', 'linked-data']
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Programming Language :: Python :: Implementation :: CPython",
-    "Programming Language :: Python :: Implementation :: PyPy",
     "Operating System :: OS Independent",
     "License :: OSI Approved :: Apache Software License",
     "Topic :: Software Development :: Libraries",
@@ -82,6 +80,7 @@ testpaths = ["test"]
 norecursedirs = ["scratch", "demo", ".git", ".venv", "dist", "build", ".hypothesis"]
 # Store backends are async; auto mode lets `async def test_*` run without per-test markers.
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"  # explicit, as pytest-asyncio now asks
 markers = [
     "integration: hits a live service (e.g. PostgreSQL); excluded from the default fast run",
 ]
@@ -127,7 +126,7 @@ only-include = [
 allow-direct-references = true
 
 [[tool.hatch.envs.all.matrix]]
-python = ["3.12", "3.13"]
+python = ["3.14"]
 
 [tool.hatch.envs.lint]
 detached = true
@@ -153,14 +152,16 @@ all = [
 ]
 
 [tool.black]
-target-version = ["py310"]
+target-version = ["py314"]
 line-length = 120
 skip-string-normalization = true
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py314"
 line-length = 120
-lint.select = ["E", "F"]
+# E, F: pycodestyle and pyflakes. The rest keep fixed what a review of the 3.14 floor fixed: `raise ... from`,
+# loop-variable capture in closures, unused `noqa`, and `datetime.UTC` / unquoted annotations (deferred in 3.14).
+lint.select = ["E", "F", "B023", "B904", "RUF100", "UP017", "UP037"]
 lint.ignore = [
     # Allow non-abstract empty methods in abstract base classes
     "B027",

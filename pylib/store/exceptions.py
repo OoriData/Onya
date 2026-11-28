@@ -16,9 +16,6 @@ minting parallel error types:
 store (unknown on-disk schema version, corrupt lock, and the like).
 '''
 
-from __future__ import annotations
-
-
 class StoreError(Exception):
     '''Base for store-layer failures with no model-layer equivalent.'''
 

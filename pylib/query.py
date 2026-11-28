@@ -39,8 +39,6 @@ PostgreSQL computes the same tiers in SQL but scores with `pg_trgm` trigram simi
 fuzzy *scores* differ (see `onya.store.base.SearchStore`).
 '''
 
-from __future__ import annotations
-
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -162,7 +160,7 @@ class SearchHit:
         return (_TIER_RANK[self.tier], -self.score, str(self.node_id), str(self.label), self.value)
 
     @staticmethod
-    def is_clear_winner(hits: list['SearchHit'], margin: float = 0.1) -> bool:
+    def is_clear_winner(hits: list[SearchHit], margin: float = 0.1) -> bool:
         '''
         True if `hits[0]` stands clear of the runner-up: it is the only hit, or it is in a
         stronger tier, or it leads within the same tier by at least `margin`. A convenience

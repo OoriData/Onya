@@ -13,14 +13,12 @@ Implementation notes:
 - Avoids `argparse` and keeps defaults aligned with serializer defaults.
 '''
 
-from __future__ import annotations
-
-import re
 import sys
 # from pathlib import Path
 from typing import TextIO
 
 from onya.__about__ import __version__
+from onya.util import local_name as _tail
 from onya.serial.literate import (
     DanglingTargetError, LiterateParser, LiterateParseError, expand_paths, report_dangling, undeclared_refs,
 )
@@ -111,7 +109,7 @@ def convert(filespec: str,
             return parser.parse(text, graph_obj=graph_obj, encoding=encoding)
         except LiterateParseError as exc:
             sys.stderr.write(f'{source}: {exc}\n')
-            raise SystemExit(2)
+            raise SystemExit(2) from exc
 
     if filespec == '-':
         lit_text = sys.stdin.read()
@@ -144,7 +142,7 @@ def convert(filespec: str,
             report_dangling(undeclared_refs(dangling_edges, allow), on_dangling)
         except DanglingTargetError as exc:
             sys.stderr.write(f'{exc}\n')
-            raise SystemExit(2)
+            raise SystemExit(2) from exc
 
     # Serializer selection is intentionally explicit (keeps CLI help obvious).
     emit_kwargs = dict(
@@ -189,7 +187,7 @@ def _load(spec: str, encoding: str):
         return read_many(spec, merge=True, encoding=encoding, track_locations=True).graph
     except LiterateParseError as exc:
         sys.stderr.write(f'{spec}: {exc}\n')
-        raise SystemExit(2)
+        raise SystemExit(2) from exc
 
 
 def validate(filespec: str,
@@ -323,7 +321,7 @@ def project(filespec: str,
     except CircumError as exc:
         for problem in exc.problems:
             sys.stderr.write(f'{problem}\n')
-        raise SystemExit(2)
+        raise SystemExit(2) from exc
 
 
 def version() -> str:
@@ -350,7 +348,7 @@ def catalog(filespec: str, *, encoding: str = 'utf-8'):
         found = sidecars(_load(filespec, encoding))
     except CircumError as e:
         sys.stderr.write('\n'.join(e.problems) + '\n')
-        raise SystemExit(2)
+        raise SystemExit(2) from e
     for sc in found:
         facts = [f'system: {_tail(sc.system)}' if sc.system else '', f'table: {sc.table}' if sc.table else '',
                  f'sensitivity: {sc.sensitivity}' if sc.sensitivity else '']
@@ -361,10 +359,6 @@ def catalog(filespec: str, *, encoding: str = 'utf-8'):
             to = ' | '.join(sorted(_tail(c) for c in shape.range)) if shape else ''
             span = f' ({where} -> {to})' if where and to else f' ({where or to})' if where or to else ''
             print(f'  holds: {_tail(p.label)}{span}')
-
-
-def _tail(iri) -> str:
-    return re.split(r'[/#]', str(iri).rstrip('/#'))[-1]
 
 
 class _CLI:

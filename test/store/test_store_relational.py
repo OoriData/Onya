@@ -7,11 +7,14 @@ for nested assertions, the pure interp-amendment decision, and the schema versio
     pytest -s test/store/test_store_relational.py
 '''
 
+import gc
 import sqlite3
+import warnings
 
 import pytest
 
 from onya.graph import graph
+from onya.serial.literate import read
 from onya.store import connect
 from onya.store.exceptions import UnknownSchemaVersion
 from onya.store._relational import (
@@ -122,6 +125,23 @@ async def test_unknown_schema_version_refused(tmp_path):
         await connect(f'sqlite:{path}')
 
 
+async def test_a_refused_open_does_not_leave_the_database_open(tmp_path):
+    path = f'{tmp_path}/v.db'
+    async with await connect(f'sqlite:{path}'):
+        pass
+    conn = sqlite3.connect(path)
+    conn.execute("UPDATE onya_meta SET value = '99' WHERE key = 'skeleton_hash_version'")
+    conn.commit()
+    conn.close()
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        with pytest.raises(UnknownSchemaVersion):
+            await connect(f'sqlite:{path}')
+        gc.collect()  # an unclosed sqlite3 connection says so when it is collected
+    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+
+
 def test_ensure_schema_direct_version_gate():
     conn = sqlite3.connect(':memory:')
     cur = conn.cursor()
@@ -130,3 +150,20 @@ def test_ensure_schema_direct_version_gate():
     with pytest.raises(UnknownSchemaVersion):
         ensure_schema(cur, SQLITE)
     conn.close()
+
+
+async def test_get_reads_every_nodes_types_in_one_query(tmp_path):
+    '''A round trip per node (the old N+1) is a network round trip per node on PostgreSQL.'''
+    text = '# @docheader\n* @document: http://e.o/doc\n* @nodebase: http://e.o/\n* @schema: http://e.o/\n\n'
+    text += ''.join(f'# n{i} [T{i % 3}]\n* name: v{i}\n\n' for i in range(40))
+    async with await connect(f'sqlite:{tmp_path}/app.db') as store:
+        g = graph()
+        read(text, g)
+        await store.put('http://e.o/doc', g)
+        seen = []
+        store._conn.set_trace_callback(seen.append)
+        got = await store.get('http://e.o/doc')
+        store._conn.set_trace_callback(None)
+    assert len(got.nodes) >= 40
+    assert len([q for q in seen if 'onya_node_type' in q]) == 1
+    assert {str(t) for t in got['http://e.o/n4'].types} == {'http://e.o/T1'}

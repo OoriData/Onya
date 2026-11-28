@@ -18,7 +18,6 @@ The Onya graph model:
 - Assertions can themselves be origins for further assertions (natural recursiveness)
 '''
 
-from __future__ import annotations
 import re
 import warnings
 import weakref
@@ -151,13 +150,13 @@ class assertions_mixin:
     full IRI, or a CURIE / bare name resolved against the owning graph's `prefixes` (see
     `resolve_label`). An object not (yet) attached to a graph resolves with no prefixes.
     '''
-    def _root_node(self) -> 'node | None':
+    def _root_node(self) -> node | None:
         obj = self
         while isinstance(obj, assertion):
             obj = obj.origin
         return obj if isinstance(obj, node) else None
 
-    def _owning_graph(self) -> 'graph | None':
+    def _owning_graph(self) -> graph | None:
         root = self._root_node()
         return root._graph if root is not None else None
 
@@ -191,17 +190,17 @@ class assertions_mixin:
         self.properties.add(p)
         return p
 
-    def add_edge(self, label: I | str, target: 'node'):
+    def add_edge(self, label: I | str, target: node):
         e = edge(self, label, target)
         self.edges.add(e)
         self._touch_owner()
         return e
 
-    def remove_property(self, prop: 'property_'):
+    def remove_property(self, prop: property_):
         self.properties.remove(prop)
         self._touch_owner()  # takes any edges nested under the property with it
 
-    def remove_edge(self, edge_: 'edge'):
+    def remove_edge(self, edge_: edge):
         self.edges.remove(edge_)
         self._touch_owner()
 
@@ -290,7 +289,7 @@ class assertions_mixin:
         return next(iter(found), default)
 
 
-def graph_of(obj) -> 'graph | None':
+def graph_of(obj) -> graph | None:
     '''The graph holding a node or assertion (found through its owning node), or None if detached.'''
     while hasattr(obj, 'origin'):  # an assertion: climb to the node it hangs off
         obj = obj.origin
@@ -334,8 +333,8 @@ class node(assertions_mixin):
         if isinstance(types, I):
             types = {types}
         self.types: set[I | str] = set(types) if types else set()
-        self.properties: set['property_'] = set()
-        self.edges: set['edge'] = set()
+        self.properties: set[property_] = set()
+        self.edges: set[edge] = set()
     
     @property
     def declared(self) -> bool:
@@ -348,18 +347,18 @@ class node(assertions_mixin):
         return not (self._stub and not self.types and not self.properties and not self.edges)
 
     @property
-    def _graph(self) -> 'graph | None':
+    def _graph(self) -> graph | None:
         return self._graph_ref() if self._graph_ref is not None else None
 
     @_graph.setter
-    def _graph(self, g: 'graph | None') -> None:
+    def _graph(self, g: graph | None) -> None:
         self._graph_ref = weakref.ref(g) if g is not None else None
 
-    def traverse(self, label: I | str) -> Iterator['edge']:
+    def traverse(self, label: I | str) -> Iterator[edge]:
         '''Find edges with a given label'''
         return self.getedge(label)
 
-    def reverse(self, label: I | str | None, graph: 'graph') -> Iterator['edge']:
+    def reverse(self, label: I | str | None, graph: graph) -> Iterator[edge]:
         '''
         Find edges targeting this node with a given label (requires graph access). A thin
         wrapper over `graph.inbound()`, so it uses the graph's reverse index rather than
@@ -389,7 +388,7 @@ class assertion(assertions_mixin, ABC):
     # it cannot be mutated through an instance; not part of __slots__, so purely class-level.
     types = frozenset({ONYA_ASSERTION})
 
-    def __init__(self, origin: 'node | assertion', label: I | str):
+    def __init__(self, origin: node | assertion, label: I | str):
         self.origin = origin
         self.label = label
         self.id: I | str | None = None  # optional explicit identifier; see SPEC: Assertion Identifiers
@@ -397,8 +396,8 @@ class assertion(assertions_mixin, ABC):
         # meant to be read (see SPEC: Data contract layers). Excluded from the merge skeleton, like
         # `id`; the model stores the IRI as data and never applies it. None means no contract.
         self.interp: I | str | None = None
-        self.properties: set['property_'] = set()
-        self.edges: set['edge'] = set()
+        self.properties: set[property_] = set()
+        self.edges: set[edge] = set()
 
 
 class property_(assertion):
@@ -411,7 +410,7 @@ class property_(assertion):
     '''
     __slots__ = ['value']
 
-    def __init__(self, origin: 'node | assertion', label: I | str, value: str):
+    def __init__(self, origin: node | assertion, label: I | str, value: str):
         super().__init__(origin, label)
         self.value: str = value
 
@@ -435,9 +434,9 @@ class edge(assertion):
     '''
     __slots__ = ['target']
 
-    def __init__(self, origin: 'node | assertion', label: I | str, target: 'node'):
+    def __init__(self, origin: node | assertion, label: I | str, target: node):
         super().__init__(origin, label)
-        self.target: 'node' = target
+        self.target: node = target
     
     def __repr__(self):
         target_id = self.target.id if self.target is not None else '?'
@@ -720,7 +719,7 @@ class graph(MutableMapping):
         self.assertion_ids[id_] = assertion_obj
         return assertion_obj
 
-    def merge(self) -> 'graph':
+    def merge(self) -> graph:
         '''
         Normalize the graph by collapsing duplicate assertions into a single occurrence,
         per the SPEC identity rules (idempotent graph union). Anonymous assertions with
@@ -795,7 +794,7 @@ class graph(MutableMapping):
                 f'Assertion id(s) collide with node id(s): {sorted(map(str, collisions))}'
             )
 
-    def union(self, other: 'graph') -> 'graph':
+    def union(self, other: graph) -> graph:
         '''
         Merge `other` into this graph, in place, and normalize per the SPEC identity rules —
         the model-level graph union that every store backend's ``put(merge=True)`` is defined
@@ -841,7 +840,7 @@ class graph(MutableMapping):
         other.touch()  # hollowed out; make sure a stale index there can't be served
         return self
 
-    def copy(self) -> 'graph':
+    def copy(self) -> graph:
         '''
         A deep copy: new node and assertion objects with the same ids, types, values, interpretations,
         explicit assertion ids and prefixes. Mutating the copy never touches the original (nor the
@@ -850,7 +849,7 @@ class graph(MutableMapping):
         '''
         return self._extract(set(self.nodes))
 
-    def subgraph(self, roots, hops: int = 1) -> 'graph':
+    def subgraph(self, roots, hops: int = 1) -> graph:
         '''
         A deep copy of just the neighborhood of the node ids in `roots`, out to `hops` edges
         (default 1; 0 is the roots alone). Same semantics as `GraphStore.subgraph`:
@@ -873,7 +872,7 @@ class graph(MutableMapping):
             frontier = reached
         return self._extract(included)
 
-    def _extract(self, included: set) -> 'graph':
+    def _extract(self, included: set) -> graph:
         '''Copy the nodes in `included` (and everything nested under them) into a fresh graph.'''
         out = graph(prefixes=self.prefixes)
         for nid in self.nodes:  # keep the original's node order
@@ -939,7 +938,7 @@ class graph(MutableMapping):
             self._inbound_generation = self._generation
         return self._inbound_index
 
-    def inbound(self, node_or_id: 'node | assertion | I | str',
+    def inbound(self, node_or_id: node | assertion | I | str,
                 label: I | str | None = None) -> Iterator[edge]:
         '''
         Yield edge assertions whose target is the given node (or identified assertion),
@@ -1025,7 +1024,7 @@ class graph(MutableMapping):
                 return False
             if label is not None and a.label != label:
                 return False
-            if id is not None and a.id != id:  # noqa: A002 - `id` names the @id component
+            if id is not None and a.id != id:  # `id` names the @id component
                 return False
             return True
 

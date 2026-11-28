@@ -17,7 +17,7 @@ uv pip install amara
 ```
 -->
 
-Requires Python 3.12 or later. The package is still in early development, so install directly from source:
+Requires Python 3.14 or later. The package is still in early development, so install directly from source:
 
 ```bash
 git clone https://github.com/OoriData/Onya.git

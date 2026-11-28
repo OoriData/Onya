@@ -363,7 +363,7 @@ def validate(g, shapes=None, *, registry: InterpretationRegistry = DEFAULT, dang
             if p.deprecated is not None and str(a.label) not in warned:
                 warned.add(str(a.label))
                 add('warning', 'deprecated', n, a.label, under + _deprecation_detail(f'label {a.label}', p), a)
-            _check_value(sh, registry, p, n, a, lambda sev, kind, nd, lab, detail, assertion=None:
+            _check_value(sh, registry, p, n, a, lambda sev, kind, nd, lab, detail, assertion=None, under=under:
                          add(sev, kind, nd, lab, under + detail, assertion), nested=True)
 
         # What the node's classes require of labels it may not use at all, and cardinality

@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: 2023-present Oori Data <info@oori.dev>
 # SPDX-License-Identifier: Apache-2.0
 # onya.util
+import re
+
 from amara import iri
 
 from onya import ONYA_BASEIRI
@@ -11,7 +13,19 @@ __all__ = [
     'curie_local_for_iri',
     'compact_iri',
     'shorten_node_id',
+    'local_name',
 ]
+
+_LOCAL_SEP = re.compile(r'[/#]')
+
+
+def local_name(iri_) -> str:
+    '''
+    The last path or fragment segment of an IRI (`http://e.o/vocab#name` and `http://e.o/vocab/name/` both give
+    `name`), for messages and for names derived from an IRI (table and column names). Display only: two IRIs can
+    share a local name, so never compare on it.
+    '''
+    return _LOCAL_SEP.split(str(iri_).rstrip('/#'))[-1]
 
 
 def shorten_node_id(nid, nodebase: str | None) -> str:

@@ -58,7 +58,8 @@ nothing but a version check.
   demands it and modern callers expect it. Backends with no async I/O
   underneath (files, stdlib `sqlite3`) implement the same protocol,
   delegating to `asyncio.to_thread` where a call might block. A thin
-  `onya.store.sync` wrapper (essentially `asyncio.run` per call) serves
+  `onya.store.sync` wrapper (every call on one `asyncio.Runner`, so a
+  loop-bound pool such as asyncpg's survives between calls) serves
   scripts and REPL use; it is a convenience, not a second protocol.
 - **Capabilities over inheritance.** Backends differ in power. Rather
   than one fat interface with `NotImplementedError` landmines, we define

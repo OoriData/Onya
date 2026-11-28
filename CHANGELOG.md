@@ -6,11 +6,26 @@ For interim changes not yet earmarked for a particular release, can use this hea
 ## [Unreleased]
 -->
 
-## [0.7.3] 2026-11-21: `PostgresStore` uses `pg_trgm` from the schema it is installed in.
+## [0.7.3] 2026-11-27: Python 3.14 is now the minimum. `PostgresStore` uses `pg_trgm` from the schema it is installed in. The blocking store facade works with PostgreSQL. Parser no longer hangs on a line of unclosed HTML comments. One query for a graph's node types, not one per node. Hardened CI workflows.
 
 ### Changed
 
+- **The minimum Python is now 3.14** (was 3.12). `requires-python` is `>=3.14`; the classifiers, the Hatch matrix, the Black and Ruff targets, the CI matrix and the publish job all say 3.14. The PyPy classifier is gone, since there is no PyPy for 3.14. The code now relies on 3.14's deferred annotations, so `from __future__ import annotations` and the quotes around forward references are gone from every module (nothing in the package reads annotations at run time: the dataclasses use none for behavior, and the CLI dispatches on argv strings). Ruff also enforces `raise ... from` (B904), closure loop-variable capture (B023), unused `noqa` (RUF100), `datetime.UTC` (UP017) and unquoted annotations (UP037) from here on.
+- **`SqliteStore.get`, `PostgresStore.get` and `subgraph` read every node's types in one query**, not one query per node (on PostgreSQL, a network round trip per node). Same graphs come back.
+- **`zip(..., strict=True)` where the lengths must match** (a mismatch is a bug, and used to be silent truncation) and an explicit `strict=False` where a row deliberately carries more than the columns being read. `onya.util.local_name(iri)` is now the one helper for an IRI's last segment, which `onya.circum` and the CLI each had a copy of.
 - **`PostgresStore` uses `pg_trgm` from the schema it is installed in, so indexed search works when that schema is not on the role's `search_path`** (#92). #90 made such a store fall back to in-process ranking, which is correct but scans every property value in Python. Now, when `pg_trgm` is in another schema (Supabase puts it in `extensions`) that the role may use (`USAGE`), the store qualifies every `pg_trgm` name with that schema: `OPERATOR(extensions.%)` and `OPERATOR(extensions.<%)`, `extensions.similarity()` and `extensions.word_similarity()` in the search query, and `extensions.gin_trgm_ops` for the index, so `has_trgm` stays true and `search` is served by the GIN index (same hits and scores as the unqualified form; an index built with the unqualified class is the same index). The schema is read from the catalog when the store opens and quoted as an identifier, so after moving the extension, reopen the store. A role with no `USAGE` on the schema, or no `pg_trgm` anywhere, still gets in-process search, and the log line says which. The details are in `doc/design-persistence-architecture.md`.
+
+### Fixed
+
+- **The blocking store facade (`onya.store.sync`) ran every call on a new event loop, which broke PostgreSQL** (`connect('postgresql://...')` failed on its second call: an asyncpg pool belongs to the loop that made it). `connect` and `SyncStore` now run everything, from open to close, on one `asyncio.Runner`. `SyncStore(store, runner=None)` makes and owns one when it is not given one: use it as a context manager, or call `close()`. A store opened in some other loop can't be wrapped if its resources are bound to that loop; open it with `onya.store.sync.connect`. Calls are still blocking and serial.
+- **`SqliteStore` left the database file open when opening it failed** (for example `UnknownSchemaVersion`): the connection is now closed.
+
+### Security
+
+- **The parser took quadratic time on a line of unclosed HTML comments** (`x <!-- <!-- <!-- ...`): the regexes that strip trailing comments and blank them before looking for stray edge arrows rescanned to the end of the line from every `<!--`, so a few hundred kilobytes on one line hung the parser (the CLI, `FileStore.get` and `read_many` on an untrusted file). Both are now linear scans with the same results (checked against the old regexes on thousands of generated strings).
+- **`FileStore` wrote through a predictable temporary file** (`<name>.onya.tmp-<pid>`), which follows a symlink an attacker with write access to the store directory had planted there. It now creates an unpredictably named temporary file exclusively (`O_EXCL`, which also refuses symlinks), with the same permissions as before, and removes it if the write fails.
+- **CI workflows:** `main.yml` states `permissions: contents: read` and checks out without persisting the token, and `publish.yml` gives its job `contents: read` beside `id-token: write`, checks out without persisting credentials, and no longer installs `twine` (the PyPI action publishes). Neither uses `pull_request_target`, `issue_comment` or `workflow_run`, the triggers that run with write access and secrets for anyone who can open a pull request or comment; see [De-fanging dangerous triggers in GitHub Actions](https://pyfound.blogspot.com/2026/11/de-fanging-dangerous-triggers-in-github.html). `pull_request_target` is blocked by default in public repositories from 2 December 2026.
+
 
 ## [0.7.2] 2026-11-20: Fix `validate(…, against=base)` and `validate(g, shapes=<compiled Shapes>)` crashing when a `@Property` declares `@circumQuery`. Fix `has_trgm` being true when `pg_trgm`'s operators aren't on the connection's `search_path`.
 

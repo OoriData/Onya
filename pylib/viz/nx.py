@@ -59,8 +59,6 @@ The target is always a ``networkx.MultiDiGraph``. If you want parallel edges col
 the result: ``networkx.DiGraph(nx.to_networkx(g))``.
 '''
 
-from __future__ import annotations
-
 import warnings
 
 from onya.graph import graph, assertion
