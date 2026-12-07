@@ -6,6 +6,10 @@ For interim changes not yet earmarked for a particular release, can use this hea
 ## [Unreleased]
 -->
 
+## [0.7.4] 2026-12-07: New `demo/query_basic`.
+
+- **`demo/query_basic/`: retrieval without a query language.** Loads 36 people from `people.onya.md` into SQLite, then answers everyday questions two ways: `query_demo.py` with the graph API and plain Python (filter, group, reverse edges, two-hop traversal, edge assertions, `select`, `search`, and store-side `search`/`match`/`subgraph` without loading the graph), and `view_demo.py` with `onya.view` specs (`project`, forced row specs, `project_from_store`).
+
 ## [0.7.3] 2026-11-27: Python 3.14 is now the minimum. `PostgresStore` uses `pg_trgm` from the schema it is installed in. The blocking store facade works with PostgreSQL. Parser no longer hangs on a line of unclosed HTML comments. One query for a graph's node types, not one per node. Hardened CI workflows.
 
 ### Changed
