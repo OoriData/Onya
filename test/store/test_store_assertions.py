@@ -9,8 +9,11 @@ filesystem backend is skipped (it is not an ``AssertionStore``).
     pytest -s test/store/test_store_assertions.py
 '''
 
+import io
+
 import pytest
 
+from onya.serial.literate import read, write
 from onya.store import AssertionStore
 from onya.terms import ONYA_CONFIDENCE_REL
 from store_helpers import DOCHEADER, NAME, parse
@@ -69,6 +72,17 @@ async def test_subgraph_bounded_expansion(store):
     # A's own name survives; C carries no assertions at 1 hop (dangling)
     assert {p.value for p in one['http://e.o/A'].getprop(NAME_P)} == {'Ada'}
     assert not list(one['http://e.o/C'].getprop(NAME_P))
+
+
+async def test_subgraph_edge_nodes_are_undeclared_and_written_partial(store):
+    '''A store subgraph's cut-off neighbor is undeclared, as in graph.subgraph, so write lists it @partial.'''
+    await store.put(NAME, parse(FRIENDS))
+    one = await store.subgraph(NAME, {'http://e.o/A'}, hops=1)
+    assert one.dangling() == {'http://e.o/C'}
+    out = io.StringIO()
+    write(one, out, nodebase='http://e.o/')
+    assert '* @partial -> C\n' in out.getvalue()
+    assert read(out.getvalue()).graph.dangling() == {'http://e.o/C'}
 
 
 async def test_match_where_reaches_confidence_nested_under_method(store):

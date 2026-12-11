@@ -6,7 +6,19 @@ For interim changes not yet earmarked for a particular release, can use this hea
 ## [Unreleased]
 -->
 
-## [0.7.4] 2026-12-07: New `demo/query_basic`.
+## [0.7.4] 2026-12-07: New `demo/query_basic`. Docheader `@partial` marks the nodes a document doesn't describe in full, so an extracted subgraph's edge nodes survive `write` and `read`.
+
+### Added
+
+- **`* @partial -> id`, a docheader directive: a node this document doesn't describe in full.** A neighborhood taken out of a larger graph ends in nodes whose facts live elsewhere, and in Onya Literate they came out as bare `# id` blocks, which look the same as nodes with no facts (people and models read them as stubs, said properties were unset, and proposed recreating them). `write` now lists every node the graph doesn't declare (an undescribed edge target, or a node just outside a `subgraph` copy, even one given a type or name since) under `@partial`, and by default follows its header with `<!-- @partial: not described in full in this document -->` (`write(..., partial_comments=False)` leaves the comment out). Reading it back leaves those nodes undeclared, so `dangling()` and `node.declared` are the same after `write` then `read`. The directive is about the document, not an assertion on the node, so it never reaches the node when graphs merge. A node another document declares stays declared, in whichever order `read_many` reads the files. `@partial` is a new reserved core term (SPEC: Partial nodes).
+
+### Changed
+
+- **`write` output for graphs with undeclared nodes.** Such graphs now get a `# @docheader` (if they didn't already) with `@partial` lines, and a comment on each of those nodes' headers. Graphs where every node is declared are written as before.
+
+### Fixed
+
+- **`SqliteStore.subgraph` and `PostgresStore.subgraph` returned the nodes just outside the neighborhood as declared**, unlike `graph.subgraph` and `subgraph_across`. They are now undeclared, like any undescribed edge target, so `dangling()` lists them and `write` marks them `@partial`.
 
 - **`demo/query_basic/`: retrieval without a query language.** Loads 36 people from `people.onya.md` into SQLite, then answers everyday questions two ways: `query_demo.py` with the graph API and plain Python (filter, group, reverse edges, two-hop traversal, edge assertions, `select`, `search`, and store-side `search`/`match`/`subgraph` without loading the graph), and `view_demo.py` with `onya.view` specs (`project`, forced row specs, `project_from_store`).
 

@@ -30,6 +30,7 @@ ONYA_TYPEBASE = ONYA('typebase')  # @typebase
 ONYA_LANGUAGE = ONYA('language')  # @language
 ONYA_IRI = ONYA('iri')  # @iri (prefix stanza)
 ONYA_INTERPRETATIONS = ONYA('interpretations')  # @interpretations (default-interpretation stanza)
+ONYA_PARTIAL = ONYA('partial')  # @partial -> node: this document doesn't describe that node in full
 # Assertion directives (consumed by the parser; they set `id` / `interp`, and are not stored as assertions):
 ONYA_ID = ONYA('id')  # @id
 ONYA_AS = ONYA('as')  # @as
@@ -86,6 +87,7 @@ def reserve(layer: str, *names: str) -> None:
 
 reserve('core',
         'document', 'nodebase', 'base', 'schema', 'typebase', 'language', 'iri', 'interpretations',  # directives
+        'partial',  # docheader directive: a node the document doesn't describe in full
         'id', 'as',  # assertion directives
         'source', 'method', 'confidence', 'asOf',  # provenance
         'Document', 'Assertion',  # implicit types

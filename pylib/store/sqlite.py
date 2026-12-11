@@ -353,6 +353,7 @@ def _build_graph(cur, gpk: int, node_idents: set[int] | None = None) -> graph:
             edge_obj.target = g[tid]
         else:
             edge_obj.target = g.node(I(tid))
+            edge_obj.target._stub = True  # undeclared here, as the parser leaves an undescribed target
     return g
 
 

@@ -298,6 +298,7 @@ So an `@x` that no loaded specification defines is not an error, since some laye
 | Term | Kind | Defined in |
 |---|---|---|
 | `@document`, `@nodebase`, `@base`, `@schema`, `@typebase`, `@language` | docheader directive (`@base` is a deprecated alias of `@nodebase`, to be removed in 0.8.0) | [Document Header](#document-header) |
+| `@partial` | docheader directive: a node this document doesn't describe in full | [Partial nodes](#partial-nodes-partial) |
 | `@iri` | docheader stanza: vocabulary prefixes | [Vocabulary prefixes](#vocabulary-prefixes-iri) |
 | `@interpretations` | docheader stanza: default interpretations | [`@interpretations`](#interpretations) |
 | `@id` | assertion directive: names its enclosing assertion | [Assertion Identifiers](#assertion-identifiers) |
@@ -441,10 +442,11 @@ The document header specifies:
 - `@language`: Default language for string values
 - `@iri`: Optional block declaring extra vocabulary namespace bases (see below)
 - `@interpretations`: Optional block declaring default interpretations per property label (see [Interpretations](#interpretations-data-contract-layers))
+- `@partial`: A node this document doesn't describe in full (see [Partial nodes](#partial-nodes-partial))
 - Any other bullet is an ordinary assertion on the document node (see below)
 
 **The `@docheader` block is the document node's block.** Aside from the built-in directives
-above (`@document`, `@nodebase`, `@schema`, `@typebase`, `@language`, and the `@iri` /
+above (`@document`, `@nodebase`, `@schema`, `@typebase`, `@language`, `@partial`, and the `@iri` /
 `@interpretations` configuration stanzas), every bullet in `@docheader` is an ordinary
 assertion on the document node, with exactly the expressiveness of a bullet in any node block:
 a property or an edge, carrying `@id`, `@as`, and nested/reified assertions to any depth, and
@@ -459,6 +461,31 @@ separate `#` block), so a rich document node round-trips in place.
 **Bare-name bases must end in a separator.** Node ids join to `@nodebase`, and bare property/edge labels and types join to `@schema`/`@typebase`, by **pure concatenation** — no separator is inserted. So these bases must end in `/`, `#`, or `?`, or they mint mashed IRIs (`@nodebase https://ex.org/g` + `Node` → `https://ex.org/gNode`). Since 0.7.0 the parser rejects a separator-less explicit `@nodebase`/`@schema`/`@typebase` with `NamespaceBaseError`; `LiterateParser(strict_namespace_bases=False)` accepts it with a `DeprecationWarning` instead (it was only a warning from 0.3.1 to 0.6.x). This is *not* the same as `@iri` CURIE joining, which does insert a separator — see below.
 
 **The `@nodebase`→`@document` fallback is the exception.** When `@nodebase` is omitted, node ids resolve off `@document`, which is an identity IRI and conventionally has no trailing separator (e.g. `…/things-fall-apart`). Rather than mash, Onya inserts a `#` here as an implicit separator, so `@document …/things-fall-apart` + `TFA` → `…/things-fall-apart#TFA`. This is a silent serialization rule; build the parser with `LiterateParser(warn_implicit_doc_ids=True)` to be warned each time it is applied. (A `@document` that already ends in `/`, `#`, or `?` concatenates directly, with no inserted `#`.)
+
+### Partial nodes (`@partial`)
+
+A document may hold only part of what is known about a node: a neighborhood taken out of a larger graph ends in nodes whose facts live elsewhere, and a reader who sees `# jane-doe` with nothing under it can't tell that from a node with no facts at all. `@partial` says which:
+
+```
+# @docheader
+
+* @document: http://example.org/extract
+* @nodebase: http://example.org/
+* @partial -> jane-doe
+
+# acme-2025 [Engagement]
+
+* assigned -> jane-doe
+
+# jane-doe [Person]  <!-- @partial: not described in full in this document -->
+
+* name: Jane Doe
+```
+
+- `* @partial -> id` is a docheader directive, repeated once per node. The id resolves like any edge target. It is a statement about the document, not an assertion on the node, so it is not part of the graph and never reaches the node when graphs merge: a full description of `jane-doe` merged with this document stays a full description.
+- A node block for a listed node, with or without facts, does not **declare** it (see `node.declared` and dangling edge targets). The node is as undeclared after reading the document as it was before: a node another document already declared stays declared, whatever the order the documents are read in.
+- The comment after the header is for readers that look only at the node's block; like any comment it has no meaning.
+- `write` lists every node the graph holds no declaration of (see [Serialization](#serialization-onyaserialliteratewrite)), so `read(write(g))` keeps which nodes were declared.
 
 ### Vocabulary prefixes (`@iri`)
 
@@ -700,6 +727,9 @@ Graphs can be written back to Onya Literate with `write()`. Supply the same base
 - `bracket_types` — if true, types use bracketed CURIE form in headers
 - `strict_namespace_bases` — true by default: raise `NamespaceBaseError` on a separator-less `schema`/`nodebase`. `False` normalizes it (append `/`) with a warning instead (see Round-trip guarantee below)
 - `multiline` — how multi-line property values are written: `'textref'` (default, a `::` text reference) or `'indent'` (indented continuation text, see [Long Text Blocks](#long-text-blocks))
+- `partial_comments` — true by default: follow the header of each `@partial` node with a comment saying it isn't described in full here
+
+**Partial nodes.** A node the graph holds no declaration of (an edge target nothing declared, or a node just outside a `subgraph` copy, even one given facts since) is listed under `@partial` in the docheader and still written as a block of its own (see [Partial nodes](#partial-nodes-partial)).
 
 **How a value is written.** `write()` picks the first form that reads back exactly: the requested multi-line form, when it can hold the value; otherwise a double-quoted value with escapes (`\\`, `\"`, `\n`, `\t`, `\r`), which can hold any string. A text reference can't hold a value containing `"""`, one ending in `"` (it would merge with the closing delimiter), or one containing a tab or carriage return. A single-line value is written bare when that is unambiguous, and quoted otherwise: whitespace, `:`, `"`, `\`, a leading `'` or `<`, or a `<!--`. `write()` never emits a literal tab.
 
@@ -709,7 +739,7 @@ Document-node assertions are emitted as top-level `@docheader` bullets through t
 
 ### Round-trip guarantee
 
-`read` and `write` are inverses: `read(write(g))` yields a graph equal to `g` (nodes, types, properties, edges, nested assertions, `@id`s, and interpretations). **Every string value is preserved exactly**, in either `multiline` mode, whatever it contains: newlines and blank runs, tabs, quotes and `"""`, backslashes, comment markers, and lines that look like bullets or headers. This holds for **any** namespace arguments to `write`, because bare-name compaction is applied only to IRIs that genuinely live under a declared base, and every other IRI falls back to explicit `<full-iri>` form. Two consequences:
+`read` and `write` are inverses: `read(write(g))` yields a graph equal to `g` (nodes, types, properties, edges, nested assertions, `@id`s, interpretations, and which nodes are declared). **Every string value is preserved exactly**, in either `multiline` mode, whatever it contains: newlines and blank runs, tabs, quotes and `"""`, backslashes, comment markers, and lines that look like bullets or headers. This holds for **any** namespace arguments to `write`, because bare-name compaction is applied only to IRIs that genuinely live under a declared base, and every other IRI falls back to explicit `<full-iri>` form. Two consequences:
 
 - **The precondition is separator-terminated bases.** Bare node ids, labels, and types join `@nodebase`/`@schema`/`@typebase` by pure concatenation (see [Vocabulary prefixes](#vocabulary-prefixes-iri)), so a base must end in `/`, `#`, or `?`; otherwise reparse mints mashed IRIs (`…/vocab` + `title` → `…/vocabtitle`). `write` guarantees this on output: a separator-less `schema`/`nodebase` raises `NamespaceBaseError` — parity with the parser's read-side check — or, under `write(..., strict_namespace_bases=False)`, is normalized (append `/`) with a warning.
 - **Faithfulness does not require the *original* convention; readability does.** With no namespace hints, `write` emits everything in explicit `<full-iri>` form — correct, but verbose. Recovering the compact authoring convention (bare schema names, CURIE prefixes) requires the docheader namespaces the graph no longer remembers; `read` returns them on `ParseResult` (`schema`, `nodebase`, `typebase`, `prefixes`) precisely so a consumer can re-serialize with `write(..., schema=r.schema, nodebase=r.nodebase, prefixes=r.prefixes)`. A store that re-serializes on write (e.g. `put(merge=True)`) preserves an authored file's convention this way, keeping the on-disk form stable and diff-friendly across round trips.

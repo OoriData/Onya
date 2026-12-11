@@ -407,6 +407,8 @@ Onya has a precise notion of when two assertions are "the same", which matters w
 
 Authoring implications: to make two documents' claims **coalesce**, give the shared entities the **same node ids** and write structurally identical assertions. To keep a claim **separate and referenceable**, give it an `@id`. Don't rely on merge to dedupe things you spelled differently — normalize ids and values yourself. `union` consumes its argument; use `g.copy()` (deep) or `g.subgraph(ids, hops=1)` (a neighborhood) when you need to keep the original or want a throwaway working copy.
 
+**Partial nodes.** A docheader line `* @partial -> jane-doe` (and `<!-- @partial: … -->` after that node's header) means this document does not describe `jane-doe` in full: it is a reference, usually at the edge of an extracted neighborhood, and its facts live in the source graph or store. Don't conclude that a property missing from it is unset, and don't propose creating the node; look it up in the source. `write` lists such nodes automatically (every node the graph doesn't declare, such as a `subgraph`'s edge nodes); when you hand-write an extract, list each cut-off node yourself. A listed node's block doesn't declare it, so merging the extract never makes a node look less described than it is.
+
 ## Persistence — storing graphs with `onya.store`
 
 Authoring produces `.onya` files, which are themselves durable and diffable — often all you need. When a **downstream Python project** needs to accumulate graphs across sessions/processes, query without loading everything, or use a real database, the `onya.store` layer offers three backends behind one async protocol, chosen by URL scheme:

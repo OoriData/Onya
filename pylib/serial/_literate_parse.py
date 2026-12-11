@@ -84,6 +84,8 @@ class doc_info:
     interp_defaults_raw: list = None  # raw (label_str, interp_raw) pairs, resolved after header parse
     ordered_raw: list = None  # docheader @ordered: raw label names, resolved after header parse
     ordered: frozenset = frozenset()  # resolved label IRIs whose occurrences get an `@ordering` stamp
+    partial_raw: list = None  # docheader @partial: raw node ids, resolved after header parse
+    partial: dict = None  # resolved @partial node id -> whether it was undeclared before this read
     ordering_counts: dict = None  # (id(parent), label) -> occurrences seen so far (the next stamp is count + 1)
     ordering_seen: set = None  # (id(parent), label, kind, value): spots a repeated claim under an ordered label
     text: str = None        # the text the grammar saw: same line numbering as the source
@@ -549,6 +551,10 @@ class LiterateParser:
         # id matching a registered assertion @id links to that assertion; otherwise it is a
         # node id (an existing node, else a freshly-minted one).
         _resolve_pending_edges(graph_obj, doc)
+        # A @partial node's block here doesn't declare it: it stays as undeclared as it was before this read
+        for nid, was_stub in (doc.partial or {}).items():
+            if nid not in graph_obj.assertion_ids:
+                (graph_obj[nid] if nid in graph_obj else graph_obj.node(nid))._stub = was_stub
         # Taken before any merge: each reference in the text counts, even ones merge later collapses
         locations = doc.track.table if doc.track else None
         dangling = undeclared_refs((e for e, _ in (doc.pending_edges or ())), locations=locations)
@@ -1419,7 +1425,7 @@ def process_nodeblock(nodeblock, graph_obj, doc, parser: LiterateParser | None =
     # No assertion and no type: the block ensures the node id exists but otherwise makes no change
     # to the model — usually an authoring slip or a round-trip artifact (write() emits a bare block
     # for a target-only node).
-    if parser and parser.warn_empty_blocks and not saw_assertion and not ntype:
+    if parser and parser.warn_empty_blocks and not saw_assertion and not ntype and nid not in (doc.partial or {}):
         warnings.warn(
             f'Onya Literate: node block {str(nid)!r} is empty (no type or assertions); it makes '
             f'no change to the constructed model beyond ensuring the node id exists.',
@@ -1476,6 +1482,11 @@ def process_docheader(props, graph_obj, doc, parser: LiterateParser | None = Non
                     doc.ordered_raw = []
                 doc.ordered_raw.extend((prop.value.verbatim if prop.value else '').split())
                 directive_owner = None
+            elif key == '@partial':
+                # A node this document doesn't describe in full. Resolved after the header, once @nodebase is known.
+                if prop.value is not None:
+                    doc.partial_raw = [*(doc.partial_raw or ()), str(prop.value.verbatim)]
+                directive_owner = None
             elif key == '@iri':
                 # Prefix block only; nested lines supply mappings (not a document assertion).
                 directive_owner = '@iri'
@@ -1523,6 +1534,10 @@ def process_docheader(props, graph_obj, doc, parser: LiterateParser | None = Non
     _resolve_interp_defaults(doc)
     if doc.ordered_raw:
         doc.ordered = frozenset(expand_iri(name, doc.schemabase, doc=doc) for name in doc.ordered_raw)
+    if doc.partial_raw:
+        # The header comes first, so no block of this document has touched these nodes yet
+        ids = (_resolve_node_id(raw, doc, parser) for raw in doc.partial_raw)
+        doc.partial = {nid: graph_obj[nid]._stub if nid in graph_obj else True for nid in ids}
 
     # Build the document node's assertions with the same machinery as any node block, so `@as`,
     # `@id`, nested/reified assertions, and edges all round-trip.

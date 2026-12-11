@@ -277,6 +277,7 @@ def write(
     multiline: str = 'textref',
     placeholders: set | None = None,
     ordered=None,
+    partial_comments: bool = True,
 ):
     '''
     Serialize an Onya graph to Onya Literate (Markdown).
@@ -302,6 +303,12 @@ def write(
         docheader stanza: their values come out in ``@ordering`` order, and stamps that are exactly
         ``1..n`` are left out, since reading the stanza stamps them again. Without it every stamp is
         written out (faithful, verbose). Occurrences with no stamp are written after the stamped ones.
+    partial_comments -- if True (the default), follow the header of each node listed under ``@partial`` with
+        an HTML comment saying the document doesn't describe it in full, for a reader looking only at that block.
+
+    Each node this graph doesn't declare (a placeholder, or a node a ``subgraph`` copy cut off, even one
+    given facts since) is listed in the docheader as ``* @partial -> id``, so reading the output back
+    leaves it undeclared rather than declaring it.
 
     Faithfulness: ``read(write(g)) == g`` holds for any namespace arguments, because bare-name
     compaction is only applied to IRIs genuinely under a declared base and everything else falls
@@ -325,7 +332,10 @@ def write(
     # position relative to the referencing lines does not matter).
     textrefs: list = []
 
-    if document or nodebase or schema or prefixes or ordered:
+    # Nodes this graph holds no declaration of, though it may hold some facts about them
+    partial = [nid for nid in sorted(model.nodes, key=str) if model[nid]._stub and str(nid) != document_s]
+
+    if document or nodebase or schema or prefixes or ordered or partial:
         out.write('# @docheader\n\n')
         if document:
             out.write(f'* @document: {document}\n')
@@ -341,6 +351,8 @@ def write(
         if ordered:
             labels = sorted(_format_label(label, all_prefixes) for label in ordered)
             out.write(f'* @ordered: {" ".join(labels)}\n')
+        for nid in partial:
+            out.write(f'* @partial -> {shorten_node_id(nid, nodebase)}\n')
         if document_s and document_s in model.nodes:
             # The document node is a first-class node: emit its assertions with the same full
             # path as body nodes (@id / @as / nesting / edges), just inside @docheader rather
@@ -357,6 +369,7 @@ def write(
         if placeholders is not None and not node.declared:
             placeholders.add(nid)
         header_id = shorten_node_id(nid, nodebase)
+        note = '  <!-- @partial: not described in full in this document -->' if partial_comments and node._stub else ''
         if node.types:
             types = sorted(node.types, key=str)
             type_parts = [
@@ -364,9 +377,9 @@ def write(
                 for t in types
             ]
             type_str = ' '.join(type_parts)
-            out.write(f'# {header_id} [{type_str}]\n\n')
+            out.write(f'# {header_id} [{type_str}]{note}\n\n')
         else:
-            out.write(f'# {header_id}\n\n')
+            out.write(f'# {header_id}{note}\n\n')
         _write_assertions(node, out, '', nodebase, all_prefixes, bracket_curie, textrefs, multiline, ordered)
         out.write('\n')
 

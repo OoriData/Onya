@@ -660,6 +660,7 @@ def build_union(idents, nodes, node_types, assertions) -> graph:
             edge_obj.target = g[tid]
         else:
             edge_obj.target = g.node(I(tid))
+            edge_obj.target._stub = True  # undeclared here, as the parser leaves an undescribed target
     return g
 
 
@@ -915,6 +916,7 @@ def build_overlay(idents, nodes, node_types, assertions, *, is_single, key) -> t
             edge_obj.target = g[tid]
         else:
             edge_obj.target = g.node(I(tid))
+            edge_obj.target._stub = True  # undeclared here, as the parser leaves an undescribed target
     return g, conflicts
 
 
