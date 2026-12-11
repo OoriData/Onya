@@ -2,10 +2,25 @@
 # Onya
 
 <!-- BEGIN MANAGED:agent-preamble -->
-- Source of truth is the code and git history, not assistant memory.
-- Read existing code before modifying; prefer targeted, minimal changes.
-- Validate changes with the fast unit-test run before reporting completion. Add test cases if needed. Tests that hit unowned code or live services (DB, HTTP, browser) are integration tests — mark them and keep them out of the default run. See the `testing` skill.
-- Ask before making destructive or hard-to-reverse changes.
+- Source of truth is the code and git history, not assistant memory. Where a doc or comment disagrees with the code, follow the code and point out the mismatch. If a request rests on a premise the code contradicts (e.g. the bug isn't where the report puts it), say so with the evidence before the first edit.
+- **Less code.** Read the task and the code it touches, then stop at the first answer that holds: (1) does this need to exist at all? (2) is it already in this codebase? (3) does the standard library, a platform feature or an installed dependency cover it? (4) can it be one line? (5) only then, the minimum code that works.
+  - Fix a bug where its callers share it: check every caller of the function you're changing, and fix the shared function rather than only the caller the report names.
+  - Every changed line traces to the request. Remove what your own change left unused; mention pre-existing dead code or defects in your report rather than fixing them in passing.
+  - Build what was asked and nothing beside it: no extra flags, options, config or modes. Name anything you'd add in one closing line ("add Y when needed").
+  - Add an error handler only where it recovers (a retry, a promised fallback, added context and re-raise); otherwise let the error propagate.
+  - Before using a library or CLI call the repo doesn't already make, check it against the installed version, not memory.
+  - Never skimp on security, input validation at trust boundaries, or error handling that prevents data loss.
+- **Never**, however much faster it would be:
+  - Make a failing check pass by weakening it (`--no-verify`, skipping or deleting a test, loosening an assertion, re-baselining a snapshot, raising a timeout). If you think the check is wrong, name it, say why, and stop.
+  - Work around a git step that failed (a rejected push, a conflict, a hook refusal). Stop and report the repo state and your options.
+  - Revert, reformat or discard work you didn't make (`reset --hard`, `checkout -- .`, `clean -f`).
+- **Ask first** and wait, naming the action and why it's needed (an earlier request for exactly that action counts as the answer):
+  - Deleting files, force-pushing, rewriting history, dropping data, running migrations, or other destructive commands.
+  - `git commit` and `git push`: propose a commit message instead.
+  - Touching production or credentialed resources (databases, mail, deploys).
+  - New dependencies, or changes the task didn't request to public APIs, schemas or persisted formats.
+- Beyond the ask-first list, stop only for a blocker you can't clear or a request whose readings lead to materially different work. For other choices, pick a sensible default, say so in one line, and carry on.
+- **Evidence before "done".** Run the repo's own fast unit-test run, make sure it exercises the change, and quote the result. Add test cases if needed. Treat an inherited "done" (a summary, a subagent's report) as unverified until rerun, and say plainly what you couldn't verify. Tests that hit unowned code or live services (DB, HTTP, browser) are integration tests — mark them and keep them out of the default run. See the `testing` skill.
 - When creating directories to be populated with files, e.g. documents or tests, prefer the singular, e.g. `doc` and `test`. Similar for DB entity names.
 - If a `CHANGELOG.md` exists, keep it current: add an entry under the appropriate `[Unreleased]` subsection (per [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/): Added/Changed/Deprecated/Removed/Fixed/Security) for any user-visible change. If unsure which version stanza an entry belongs in (e.g. a change spanning a release boundary), ask.
 - `AGENTS.md` and `CLAUDE.md` are companions. `oori-sync-repo` keeps the managed blocks aligned, but the non-managed sections are **not** mirrored — when you edit a non-managed section here (e.g. Local context), make the equivalent edit in `CLAUDE.md` (and vice versa).

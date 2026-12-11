@@ -72,6 +72,61 @@ test_client = httpx.AsyncClient(
 
 For richer request/response scripting, use [`pytest-httpx`](https://github.com/Colin-b/pytest_httpx). Real HTTP calls to a live endpoint stay behind `@pytest.mark.integration`.
 
+## Async mocks: leave no coroutine un-awaited
+
+A `RuntimeWarning: coroutine '…' was never awaited` in a test run is a signal, not noise. Usually a mock caused
+it, but once there are dozens, a real dropped call hides among them. Keep the count at zero. The two usual causes:
+
+- **A bare mock for a fire-and-forget scheduler** (`asyncio.create_task`, a `spawn_background` helper) drops the
+  coroutine it's handed, and nothing checks what was scheduled. Use a collecting stand-in that closes what it
+  collects:
+
+  ```python
+  @pytest.fixture
+  def spawned():
+      '''Stand-in for a fire-and-forget scheduler: patch it with side_effect=spawned.append, assert on what
+      was scheduled, and every coroutine is closed at teardown instead of leaking.'''
+      coros = []
+      yield coros
+      for c in coros:
+          if hasattr(c, 'close'):
+              c.close()
+
+  def test_refusal_notifies_admins(spawned):
+      with patch('app.spawn_background', side_effect=spawned.append):
+          ...
+      assert [c.cr_code.co_name for c in spawned] == ['notify_admins']
+  ```
+
+  When you patch an async function whose result goes straight to such a scheduler, use `new=MagicMock()`.
+  Otherwise `patch` creates an `AsyncMock`, and calling it creates yet another coroutine.
+- **A fake response that is itself a mock.** Awaiting an `AsyncMock` method returns another mock, so
+  `resp.get('messages')` in the code under test yields a coroutine. A surrounding `except` then takes the
+  fallback path, and the test passes without testing what it claims to. Give awaited calls plain return values
+  (`client.fetch.return_value = {'messages': []}`), and make the method the code actually calls be the one that
+  fails — not some internal helper it may never reach.
+
+**Finding them.** Python reports the warning when the coroutine is garbage-collected, so it appears under a
+later, unrelated test. A throwaway plugin pins each warning on the test that caused it:
+
+```python
+# gc_each_test.py; run: PYTHONPATH=<its dir> pytest -p gc_each_test
+import gc
+import pytest
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(item):
+    yield
+    gc.collect()
+```
+
+Add `PYTHONTRACEMALLOC=25` to a run of just the flagged tests to see where each coroutine was created. Don't use
+it on a full run — it can slow a suite by an order of magnitude.
+
+Once the count is zero, consider `filterwarnings = ['error::RuntimeWarning']` to keep it there. Don't start with
+it in a suite that already has these warnings: they fire during garbage collection, so the failure lands on the
+wrong test.
+
 ## Native extensions (optional accelerators)
 
 When a module has both a compiled accelerator and a pure-Python fallback:
@@ -96,14 +151,36 @@ the underlying library tolerated spaces — only a path with the genuinely-misha
 character (`?`) exercised the fix. Pick the input that breaks the old code, not merely a
 plausible-looking one.
 
+## Assertions, flakes and scope
+
+- **Assert the contract, not the implementation.** Check what the caller depends on (inputs to outputs, state
+  before to state after). A test that restates the code step by step passes for the same reason the code is wrong,
+  and one that breaks on a rename without a behaviour change tests the wrong thing.
+- **Check the request, not just the canned response.** When faking an outbound call, assert what was sent (body,
+  params, headers); serialization bugs hide behind a mocked response.
+- **Pin time and timezone.** Inject a clock or freeze time in any test that touches dates, and set `TZ=UTC` for the
+  suite. A test that passes only in your timezone, or only before midnight, is a flake with a schedule.
+- **A flaky test is a defect.** Report it and quarantine it visibly (a marked skip with a reason). Never rerun
+  until green and call that a pass.
+- **Name characterization tests.** A test that pins current behaviour before a refactor says so in its name or
+  docstring, so nobody reads it as the specification.
+- **No first suite as a side effect.** A repo with no tests doesn't get a runner, layout and CI step slipped into a
+  bug fix. Propose it as its own task.
+- **Optional: mutation testing for high-stakes code.** Where code handles auth, money or parsing, one `mutmut` run
+  scoped to that module shows lines that execute but aren't really checked. Fix the surviving mutants; ignore the
+  score.
+
 ## Checklist
 - Default run is unit-only, offline, and deterministic.
 - Every test that hits unowned code or a live service is `@pytest.mark.integration` and excluded by default.
 - No mocking of third-party internals — own the boundary, ship a real in-memory alternative.
 - HTTP code accepts an injected `AsyncClient`; tests use `MockTransport` / `pytest-httpx`.
+- No "coroutine … was never awaited" warnings: scheduler mocks collect and close, and awaited fakes return plain values.
 - No hidden dependence on wall-clock, randomness, or external state; control these via fixtures/injection.
 - Optional native accelerators are tested against their pure-Python fallback (same assertions), and the matrix build is integration-only.
 - Regression tests fail without the fix — verified, not assumed.
+- Tests assert the caller's contract (and outbound requests), not implementation steps; dates use a fixed clock and `TZ=UTC`.
+- Flaky tests are reported and visibly quarantined, never rerun until green.
 
 ## References
 - `snippets/python.md` / `snippets/webapp.md` — preferred test tooling (`pytest`, `pytest-asyncio`, `pytest-httpx`, `pytest-mock`).

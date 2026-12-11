@@ -45,6 +45,20 @@ the accelerator silently ships as a dead symbol.
 4. Validate with `pytest` or a targeted run.
 5. Report any assumptions or unresolved ambiguity.
 
+## Debugging
+Use this when a fix has failed twice, the same error keeps coming back, or a regression needs locating.
+- Read the exact error and the logs before guessing; the answer is often printed there.
+- Form three different hypotheses before testing any. Test the likeliest first, with a check designed to disprove it.
+- Trace a bad value back to where it originates, not where it surfaces; compare against the nearest working case.
+- With a known-good revision, run `git bisect run <check>` before reading code.
+- Search history for the symptom (`git log -S<symbol>`, `git log --grep=<error>`): an earlier or reverted fix shows
+  what was already tried.
+- After editing a config file, env var or secret, confirm the running process picked it up (restart, reload log, or
+  a probe of the live value) before trusting a re-test.
+- After two failures, change method, not parameters; after three, question the design, not just the code.
+- Don't claim a fix until you can state the mechanism ("X returned `None` because Y"), then rerun the original
+  failing scenario and show it passing.
+
 ## Packaging
 - Library code lives under `pylib/`.
 - Use `[tool.hatch.build.targets.wheel]` with `only-include = ['pylib']`.
