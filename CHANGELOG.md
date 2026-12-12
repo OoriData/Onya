@@ -18,6 +18,7 @@ For interim changes not yet earmarked for a particular release, can use this hea
 
 ### Fixed
 
+- **A `FileStore` write that was killed left a `.lock` that blocked every later write to that graph until someone deleted it** (#96). The store now takes an OS lock on the `.lock` file (`flock`, or `msvcrt.locking` on Windows), which the OS drops when the writer dies, so a lock can't outlive its writer. A `.lock` left by an older version no longer blocks anything. Don't mix older and newer versions writing to one store directory: older versions treat an existing `.lock` file as held.
 - **`SqliteStore.subgraph` and `PostgresStore.subgraph` returned the nodes just outside the neighborhood as declared**, unlike `graph.subgraph` and `subgraph_across`. They are now undeclared, like any undescribed edge target, so `dangling()` lists them and `write` marks them `@partial`.
 
 - **`demo/query_basic/`: retrieval without a query language.** Loads 36 people from `people.onya.md` into SQLite, then answers everyday questions two ways: `query_demo.py` with the graph API and plain Python (filter, group, reverse edges, two-hop traversal, edge assertions, `select`, `search`, and store-side `search`/`match`/`subgraph` without loading the graph), and `view_demo.py` with `onya.view` specs (`project`, forced row specs, `project_from_store`).

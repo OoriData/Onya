@@ -15,9 +15,10 @@ rendering of the graph IRI. The slug is *write-only* — the authoritative name 
 own ``@docheader`` ``@document``; on read we trust that, never the filename. ``.onya.md`` is
 accepted on read (for Markdown-editor affordances); we always emit ``.onya``.
 
-Concurrency posture: a ``.lock`` sidecar created with ``O_CREAT | O_EXCL`` and bounded
-retry serializes writers to a single graph file. This is a **testing and small-tool
-backend**, not a contended one — for real concurrency reach for SQLite or PostgreSQL.
+Concurrency posture: an OS lock (``flock``; ``msvcrt.locking`` on Windows) on a ``.lock``
+sidecar, with bounded retry, serializes writers to a single graph file. The OS drops the lock
+when its holder dies, so a killed writer never leaves a stale lock. This is a **testing and
+small-tool backend**, not a contended one — for real concurrency reach for SQLite or PostgreSQL.
 Writes are atomic (temp file + ``os.replace``).
 '''
 
@@ -33,6 +34,11 @@ from dataclasses import replace
 from pathlib import Path
 
 from amara.iri import I
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 from onya.graph import fold_prefixes, graph, warn_prefix_clashes
 from onya.util import namespace_for_curie
@@ -52,6 +58,14 @@ _DOC_RE = re.compile(r'^\s*\*\s*@document\s*:\s*(\S+)', re.MULTILINE)
 
 _LOCK_RETRIES = 100
 _LOCK_SLEEP = 0.02  # seconds between lock attempts (~2s bounded wait)
+
+
+def _try_lock(fd: int) -> None:
+    '''Take an exclusive lock on fd without waiting; raise OSError if another process holds it.'''
+    if os.name == 'nt':
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def _slug(name: str) -> str:
@@ -175,24 +189,35 @@ class FileStore:
 
     # --- locking (blocking; called inside to_thread) --------------------------------
 
-    def _acquire_lock(self, name: str):
+    def _acquire_lock(self, name: str) -> tuple[Path, int]:
         lock = self._lock_path(name)
         for _ in range(_LOCK_RETRIES):
+            fd = os.open(lock, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o666)
             try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                os.close(fd)
-                return lock
-            except FileExistsError:
-                time.sleep(_LOCK_SLEEP)
+                _try_lock(fd)
+                # A releasing holder unlinks the file while still locking it: a lock won on that unlinked file
+                # guards nothing, so it only counts if the path still names the file we locked.
+                if os.path.samestat(os.fstat(fd), os.stat(lock)):
+                    return lock, fd
+            except OSError:  # held by another writer, or unlinked between our open and stat
+                pass
+            os.close(fd)  # also drops a lock won on an unlinked file
+            time.sleep(_LOCK_SLEEP)
         raise StoreError(
-            f'Could not acquire lock {lock} after {_LOCK_RETRIES} tries; a stale .lock may '
-            f'need manual removal (this backend is not built for contended writers).'
+            f'Could not acquire lock {lock} after {_LOCK_RETRIES} tries: another writer holds it '
+            f'(this backend is not built for contended writers).'
         )
 
     @staticmethod
-    def _release_lock(lock: Path) -> None:
-        with contextlib.suppress(FileNotFoundError):  # a lost lock: nothing to release
-            lock.unlink()
+    def _release_lock(lock: Path, fd: int) -> None:
+        if os.name == 'nt':  # Windows won't unlink a file that is open, so close first; a waiter that has it open
+            os.close(fd)     # makes the unlink fail, and keeps the file, which is harmless
+            with contextlib.suppress(OSError):
+                lock.unlink()
+        else:  # unlink while still holding the lock, so no waiter can win it on a file that is about to vanish
+            with contextlib.suppress(FileNotFoundError):
+                lock.unlink()
+            os.close(fd)
 
     @staticmethod
     def _atomic_write(path: Path, text: str) -> None:
@@ -213,7 +238,7 @@ class FileStore:
 
     def _put_blocking(self, name: str, g: graph, merge: bool) -> list:
         refuse_transient(g)  # before taking the lock: a view or a @transient graph must never be written
-        lock = self._acquire_lock(name)
+        lock, fd = self._acquire_lock(name)
         try:
             if merge:
                 # "Parse existing, union in memory, re-serialize." The incoming graph is copied
@@ -242,7 +267,7 @@ class FileStore:
             self._atomic_write(self._write_path(name), text)
             return clashes
         finally:
-            self._release_lock(lock)
+            self._release_lock(lock, fd)
 
     # --- GraphStore -----------------------------------------------------------------
 

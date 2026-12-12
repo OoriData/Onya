@@ -479,9 +479,11 @@ defined against), re-serialize. This backend is therefore
 backends are tested against, and the zero-dependency fake for downstream
 projects' test suites. Prefixes live in the docheader: the existing file's
 convention folded with the incoming graph's `prefixes` (file wins), so a
-graph the store writes first comes out compact rather than explicit-IRI. Concurrency story: a `.lock` sidecar via
-`os.open(O_CREAT|O_EXCL)`; this is a testing and small-tool backend, not
-a contended one, and we say so in its docstring.
+graph the store writes first comes out compact rather than explicit-IRI. Concurrency story: an OS lock
+(`flock`, or `msvcrt.locking` on Windows) on a `.lock` sidecar, which the
+OS drops when its holder dies, so a killed writer leaves no stale lock;
+this is a testing and small-tool backend, not a contended one, and we say
+so in its docstring.
 
 ### SQLite backend
 

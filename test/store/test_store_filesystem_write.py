@@ -47,3 +47,26 @@ async def test_a_failed_write_removes_its_temp_file(tmp_path, monkeypatch):
         with pytest.raises(OSError, match='disk full'):
             await store.put(NAME, parse(TEXT.replace('x', 'y')))
     assert sorted(p.suffix for p in tmp_path.iterdir()) == ['.onya']
+
+
+async def test_a_lock_file_left_by_a_killed_writer_does_not_block_a_put(tmp_path):
+    async with FileStore(tmp_path) as store:
+        store._lock_path(NAME).touch()  # what a writer killed mid-put leaves: the file, but no live lock on it
+        await store.put(NAME, parse(TEXT))
+        assert (await store.get(NAME)) is not None
+    assert sorted(p.suffix for p in tmp_path.iterdir()) == ['.onya']
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='flock')
+async def test_a_held_lock_blocks_a_put_until_released(tmp_path, monkeypatch):
+    import fcntl
+    from onya.store import filesystem
+    from onya.store.exceptions import StoreError
+    monkeypatch.setattr(filesystem, '_LOCK_RETRIES', 3)
+    async with FileStore(tmp_path) as store:
+        fd = os.open(store._lock_path(NAME), os.O_CREAT | os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)  # another open file description: conflicts even within this process
+        with pytest.raises(StoreError, match='another writer holds it'):
+            await store.put(NAME, parse(TEXT))
+        os.close(fd)  # what the OS does when the holder dies
+        await store.put(NAME, parse(TEXT))
