@@ -125,7 +125,8 @@ class Uni:
 def uni():
     u = Uni()
     u.add(NS + 'chuks', NS + 'adat-okon', 'Adat Okon', gpa='3.4')
-    return u
+    yield u
+    u.conn.close()
 
 
 @pytest.mark.asyncio

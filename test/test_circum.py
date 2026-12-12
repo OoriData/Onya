@@ -8,6 +8,7 @@ the PostgreSQL path is covered by the (opt-in) store test.
 '''
 
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -462,7 +463,7 @@ async def test_unknown_target():
 
 # --- authored and runtime graphs -----------------------------------------------------
 
-async def test_authored_and_runtime_layers(tmp_path):
+async def test_authored_and_runtime_layers(tmp_path, request):
     from onya.store import connect
     authored = load()
     runtime = graph()
@@ -483,6 +484,7 @@ async def test_authored_and_runtime_layers(tmp_path):
         assert not validate(merged, shapes=merged).errors
         p = from_shapes(merged, 'http://e.o/Person')
         c = sqlite3.connect(':memory:', check_same_thread=False)
+        request.addfinalizer(c.close)
         await materialize(c, p, merged)
         assert select(c, 'SELECT status FROM person WHERE id = "http://e.o/chuks"') == [('suspended',)]
         # re-importing the authored file leaves the runtime layer alone
@@ -503,7 +505,8 @@ def test_cli_project_prints_ddl_and_writes_tables(tmp_path, capsys):
     db = tmp_path / 'c.db'
     project(str(f), 'http://e.o/Person', to=f'sqlite:{db}')
     assert '7 rows inserted' in capsys.readouterr().out
-    assert sqlite3.connect(db).execute('SELECT count(*) FROM person').fetchone() == (2,)
+    with closing(sqlite3.connect(db)) as c:
+        assert c.execute('SELECT count(*) FROM person').fetchone() == (2,)
 
 
 def test_cli_project_bad_value_exits_2_naming_the_line(tmp_path, capsys):

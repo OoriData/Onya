@@ -9,6 +9,7 @@ without fetching the graph. Runs against every backend through the shared ``stor
 
 import asyncio
 import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -97,7 +98,7 @@ async def test_a_store_made_before_revisions_gets_the_table_and_reads_zero_until
     path = tmp_path / 'old.db'
     async with await connect(f'sqlite:{path}') as st:
         await st.put(NAME, parse(A))
-    with sqlite3.connect(path) as c:  # what a 0.6.1 database looks like: the graph, no revision table
+    with closing(sqlite3.connect(path)) as c, c:  # what a 0.6.1 database looks like: the graph, no revision table
         c.execute('DROP TABLE onya_graph_rev')
     async with await connect(f'sqlite:{path}') as st:
         assert await st.version(NAME) == '0'
