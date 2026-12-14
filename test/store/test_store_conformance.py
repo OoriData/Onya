@@ -165,6 +165,23 @@ async def test_interp_null_adopts_nothing_under_ambiguity(store):
     assert all(p.interp is not None for p in props)
 
 
+@pytest.mark.parametrize('b_body', [
+    # the new contract and the contract-free duplicate side by side
+    '* age: 28\n  * @as: number\n* age: 28\n  * note: under it\n',
+    # the same, nested under two copies of one edge, which merge
+    '* knows -> Ify\n  * age: 28\n    * @as: number\n* knows -> Ify\n  * age: 28\n    * note: under it\n',
+])
+async def test_interp_one_put_bringing_a_new_contract_and_a_contract_free_duplicate(store, b_body):
+    # The store meets the two in whatever order the parsed sets give, so repeat with fresh parses (#101)
+    a = DOCHEADER + '\n# Chuks [Person]\n\n* age: 28\n  * @as: text\n* knows -> Ify\n  * age: 28\n    * @as: text\n'
+    b = DOCHEADER + '\n# Chuks [Person]\n\n' + b_body
+    want = canon(reference(a, b))
+    for _ in range(20):
+        await store.put(NAME, parse(a), merge=False)
+        await store.put(NAME, parse(b))
+        assert canon(await store.get(NAME)) == want
+
+
 # --- id-space collision -------------------------------------------------------------
 
 async def test_id_space_collision_raises(store):

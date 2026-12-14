@@ -774,7 +774,7 @@ async def _write_assertions(conn, gpk: int, recs_by_node: list, node_pk: dict, n
     real: dict[int, int] = {}  # provisional key -> assigned key
     depth: dict[int, int] = {}
     levels: dict[int, list] = {}
-    for r in plan.rows:  # pre-order: a parent is seen before its children
+    for r in plan.rows:  # a parent is seen before its children
         parent = r.origin_assertion
         depth[r.key] = depth[parent] + 1 if parent is not None and parent < 0 else 0  # a planned parent
         levels.setdefault(depth[r.key], []).append(r)

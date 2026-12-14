@@ -56,16 +56,12 @@ STEPS = [
 * name: Bunmi
   * @as: text
 ''',
-    # a second contract on a stored skeleton...
+    # a second contract on a stored skeleton, and a contract-free occurrence among the two is dropped, with what is
+    # under it (#101)
     '''
 # b
 * name: Bunmi
   * @as: number
-''',
-    # ...then a contract-free occurrence among the two is dropped, with what is under it. (In separate puts: within
-    # one put the store's result depends on which of the two it meets first, unlike graph.union's.)
-    '''
-# b
 * name: Bunmi
   * dropped: under it
 ''',

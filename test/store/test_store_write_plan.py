@@ -37,8 +37,9 @@ def test_a_fresh_node_plans_every_row_parent_first():
     assert rows['since'].edge_source is None  # only node-level edges get a hop row
 
 
-def test_a_later_occurrence_with_an_interp_is_adopted_by_the_row_planned_for_the_first():
-    p, _, _ = plan('# a\n* age: 36\n* age: 36\n  * @as: number\n')
+def test_an_occurrence_with_an_interp_is_planned_before_a_contract_free_one_which_merges_into_it():
+    p, recs, _ = plan('# a\n* age: 36\n* age: 36\n  * @as: number\n')
+    assert [r.interp for r in recs] == [NUMBER, None]
     assert [(r.rec.value, r.interp) for r in p.rows] == [('36', NUMBER)] and not p.interp_updates
 
 

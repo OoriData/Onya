@@ -194,7 +194,7 @@ def hexhash(digest: bytes) -> str:
 
 @dataclass
 class ARecord:
-    '''One assertion flattened for the write path, in pre-order (parent before child).'''
+    '''One assertion flattened for the write path, parents before children.'''
     obj: object            # the model assertion, used only as an identity key for parent lookup
     parent: object | None  # the parent assertion, or None for a node-origin assertion
     kind: str              # 'E' | 'P'
@@ -207,33 +207,37 @@ class ARecord:
 
 
 def iter_records(node) -> list[ARecord]:
-    '''Flatten a node's assertions (at any depth) into pre-order ``ARecord``s with hashes.'''
+    '''
+    Flatten a node's assertions (at any depth) into ``ARecord``s with hashes, one nesting level at a time, so a parent
+    comes before its children. Within a level, those carrying an ``@as`` come first (ordered by it), then the
+    contract-free ones. The write path decides each assertion against those before it, so a contract-free one must
+    meet every contract its skeleton gets in this write, as in ``graph.union`` (#101). Assertions sharing a
+    skeleton share a parent row, hence a level.
+    '''
     records: list[ARecord] = []
-    # (children still to visit, their parent assertion, its origin key): explicit, not recursion, so depth is unbounded
-    stack = [(_children(node), None, str(node.id))]
-    while stack:
-        kids, parent, origin_key = stack[-1]
-        a = next(kids, None)
-        if a is None:
-            stack.pop()
-            continue
-        is_edge = isinstance(a, edge)
-        kind = 'E' if is_edge else 'P'
-        label = str(a.label)
-        if is_edge:
-            target_id = str(a.target.id)
-            value = None
-            payload = target_id
-        else:
-            target_id = None
-            value = str(a.value)
-            payload = value
-        sk = skeleton_hash(kind, origin_key, label, payload)
-        eid = str(a.id) if a.id is not None else None
-        interp = str(a.interp) if a.interp is not None else None
-        records.append(ARecord(a, parent, kind, label, target_id, value, interp, eid, sk))
-        child_key = eid if eid is not None else hexhash(sk)
-        stack.append((_children(a), a, child_key))
+    # (assertion, its parent, the parent's origin key): a level at a time, not recursion, so depth is unbounded
+    level = [(a, None, str(node.id)) for a in _children(node)]
+    while level:
+        below = []
+        for a, parent, origin_key in sorted(level, key=lambda t: (t[0].interp is None, str(t[0].interp or ''))):
+            is_edge = isinstance(a, edge)
+            kind = 'E' if is_edge else 'P'
+            label = str(a.label)
+            if is_edge:
+                target_id = str(a.target.id)
+                value = None
+                payload = target_id
+            else:
+                target_id = None
+                value = str(a.value)
+                payload = value
+            sk = skeleton_hash(kind, origin_key, label, payload)
+            eid = str(a.id) if a.id is not None else None
+            interp = str(a.interp) if a.interp is not None else None
+            records.append(ARecord(a, parent, kind, label, target_id, value, interp, eid, sk))
+            child_key = eid if eid is not None else hexhash(sk)
+            below.extend((c, a, child_key) for c in _children(a))
+        level = below
     return records
 
 
@@ -289,7 +293,7 @@ class PlannedRow:
 
 @dataclass
 class WritePlan:
-    rows: list[PlannedRow]             # in pre-order: a parent before its children, so keys can ascend
+    rows: list[PlannedRow]             # a parent before its children, so keys can ascend
     interp_updates: dict[int, str]     # existing assertion_pk -> the interp it adopts
 
 
@@ -508,7 +512,7 @@ def write_graph(cur, name: str, g, *, merge: bool, dialect: Dialect = SQLITE) ->
             if cur.fetchone() is None:
                 cur.execute('INSERT INTO onya_node_type (node_pk, type_iri) VALUES (?, ?)', (npk, str(t)))
 
-    # Strata 1..n: assertions, pre-order per node so a parent row exists before its children.
+    # Strata 1..n: assertions, per node, a parent row before its children (see iter_records).
     for nid, n in g.nodes.items():
         src_ident = node_ident[str(nid)]
         pk_by_obj: dict[int, int] = {}

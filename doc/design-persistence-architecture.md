@@ -712,8 +712,13 @@ incoming interp is NULL:
     else (no rows)                            → INSERT new NULL row
 ```
 
-This is order-independent and idempotent, matching the batch group logic in the
-model. (An earlier draft of this section treated "incoming interp NULL and a row
+Each decision sees the ones made before it in the same write, so the order
+matters: the write path takes an assertion's contracts (ordered by interp)
+before its contract-free duplicates, a nesting level at a time, which makes the
+result order-independent and idempotent, matching the batch group logic in the
+model (#101). One case still differs from the model: a *stored* contract-free
+row meeting two new contracts in one write adopts the first (children and all)
+where the model drops it. (An earlier draft of this section treated "incoming interp NULL and a row
 exists" as an unconditional merge; that predated the NULL-adopts ruling and is
 superseded above — "merge semantics are the write semantics.")
 
