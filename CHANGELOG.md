@@ -15,9 +15,12 @@ For interim changes not yet earmarked for a particular release, can use this hea
 ### Changed
 
 - **`write` output for graphs with undeclared nodes.** Such graphs now get a `# @docheader` (if they didn't already) with `@partial` lines, and a comment on each of those nodes' headers. Graphs where every node is declared are written as before.
+- **`PostgresStore.match` makes three round trips in all, not two or three per row** (#96). Each matched row's annotations (its direct properties), and with `where=` the values nested under each candidate at any depth, used to be fetched one row at a time. They are now fetched for every row at once. Same rows, annotations and filtering. Against a local server, matching 2,000 assertions took 0.02s instead of 1.4s, or 0.015s instead of 5s with `where=`.
+- **`PostgresStore.put` writes every node's id, node row and types in a few round trips, not up to five per node** (#96). Against a local server, a 2,000-node graph took 5.0s to put instead of 12.9s, and 1.7s instead of 11.3s to merge into itself. Assertions are still written one round trip at a time.
 
 ### Fixed
 
+- **Nesting deeper than about 500 levels raised `RecursionError`** everywhere but the parser (#96): in `write`, `copy`, `merge`, `union`, `subgraph`, `select(deep=True)`, `digest`, `redact`, `ordering.resolve`, `interp.validate`, `shape.validate`, `uses`, `inventory`, `unknown_reserved_terms`, and a store `put`. Each of those walkers now keeps its own stack instead of recursing, so a graph the parser reads (it handled 6,000 levels already) can also be written, copied, checked and stored. Output and order are unchanged.
 - **A `FileStore` write that was killed left a `.lock` that blocked every later write to that graph until someone deleted it** (#96). The store now takes an OS lock on the `.lock` file (`flock`, or `msvcrt.locking` on Windows), which the OS drops when the writer dies, so a lock can't outlive its writer. A `.lock` left by an older version no longer blocks anything. Don't mix older and newer versions writing to one store directory: older versions treat an existing `.lock` file as held.
 - **`SqliteStore.subgraph` and `PostgresStore.subgraph` returned the nodes just outside the neighborhood as declared**, unlike `graph.subgraph` and `subgraph_across`. They are now undeclared, like any undescribed edge target, so `dangling()` lists them and `write` marks them `@partial`.
 

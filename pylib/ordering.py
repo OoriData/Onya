@@ -23,6 +23,7 @@ policy-driven fixup.
 
 from collections.abc import Callable
 
+from onya.graph import _preorder
 from onya.interp import _INTEGER_RE
 from onya.terms import ONYA_ORDERING
 
@@ -104,13 +105,6 @@ def ordered(origin, label, found) -> list:
     return out
 
 
-def _walk(container):
-    '''Every assertion at or under `container`, depth first.'''
-    for a in (*container.properties, *container.edges):
-        yield a
-        yield from _walk(a)
-
-
 def resolve(g, policy: str | Callable = 'first') -> int:
     '''
     Settle claims that carry more than one `@ordering`, leaving each with exactly one. Returns how
@@ -130,7 +124,7 @@ def resolve(g, policy: str | Callable = 'first') -> int:
         raise ValueError(f"policy must be 'first', 'last' or a callable, got {policy!r}")
     fixed = 0
     for n in list(g.nodes.values()):
-        for a in list(_walk(n)):
+        for a in list(_preorder(n)):
             found = stamps(a)
             nums = {stamp_int(p.value) for p in found}
             if len(nums) < 2 or None in nums:

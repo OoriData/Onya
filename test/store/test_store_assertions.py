@@ -108,6 +108,34 @@ async def test_match_where_reaches_confidence_nested_under_method(store):
     assert high == ['100']
 
 
+
+async def test_match_keeps_each_rows_annotations_and_where_apart(store):
+    '''Each row's annotations, and what its `where=` looks at, are its own, however many rows match.'''
+    doc = DOCHEADER + '''
+# Filing [Thing]
+
+* value: "100"
+    * unit: USD
+    * @method -> XbrlTag
+        * @confidence: 0.95
+* value: "200"
+    * unit: EUR
+    * @method -> NerTag
+        * @confidence: 0.5
+* value: "300"
+    * unit: GBP
+* value: "400"
+    * @method -> XbrlTag
+        * @confidence: 0.9
+'''
+    await store.put(NAME, parse(doc))
+    unit = 'https://schema.org/unit'
+    rows = {t: ann.get(unit) async for o, r, t, ann in store.match(NAME, label='https://schema.org/value')}
+    assert rows == {'100': 'USD', '200': 'EUR', '300': 'GBP', '400': None}
+    high = {t: ann.get(unit) async for o, r, t, ann in
+            store.match(NAME, label='https://schema.org/value', where=(ONYA_CONFIDENCE_REL, '>', 0.8))}
+    assert high == {'100': 'USD', '400': None}
+
 async def test_add_and_remove_roundtrip(store):
     await store.put(NAME, parse(DOCHEADER + '\n# A [Person]\n\n* name: Ada\n'))
     await store.add(NAME, 'http://e.o/A', 'https://schema.org/age', '40', kind='P')

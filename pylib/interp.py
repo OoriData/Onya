@@ -25,7 +25,7 @@ from typing import Protocol, runtime_checkable
 from amara import iri as _iri
 from amara.iri import I
 
-from onya.graph import graph_of
+from onya.graph import _preorder, graph_of
 from onya.locations import describe
 from onya.terms import ONYA_INTERP
 
@@ -360,19 +360,9 @@ def _origin_id(assertion):
 
 # --- graph traversal helpers --------------------------------------------------------
 
-def _iter_assertions(container):
-    '''Yield every assertion under `container`, recursively (properties and edges).'''
-    for prop in container.properties:
-        yield prop
-        yield from _iter_assertions(prop)
-    for edge in container.edges:
-        yield edge
-        yield from _iter_assertions(edge)
-
-
 def _all_assertions(graph):
     for n in graph.nodes.values():
-        yield from _iter_assertions(n)
+        yield from _preorder(n)
 
 
 # --- application API (on demand, never ambient) -------------------------------------

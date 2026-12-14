@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 
 from amara.iri import I
 
+from onya.graph import _preorder
 from onya.interp import DEFAULT, InterpretationRegistry, validate as validate_interps
 from onya.locations import describe
 from onya.ordering import OrderingError, ordered, stamps
@@ -505,17 +506,13 @@ def uses(g, shapes=None, *, where=None, examples: int = 3) -> Uses:
     chosen = {pid for pid, p in sh.properties.items() if where is None or where(p)}
     tally = _Tally()
 
-    def walk(container, node_id, depth):
-        for a in (*container.properties, *container.edges):
-            label = str(a.label)
-            if label in chosen:
-                value = a.target.id if hasattr(a, 'target') else a.value
-                tally.note('labels' if depth == 0 else 'nested', label, str(node_id), (str(node_id), str(value)))
-            walk(a, node_id, depth + 1)
-
     for n in g.nodes.values():
         if not {str(t) for t in n.types} & _META:
-            walk(n, n.id, 0)
+            for nested, a in _own_then_nested(n):
+                label = str(a.label)
+                if label in chosen:
+                    value = a.target.id if hasattr(a, 'target') else a.value
+                    tally.note('nested' if nested else 'labels', label, str(n.id), (str(n.id), str(value)))
     return Uses(tally.table('labels', examples), tally.table('nested', examples))
 
 
@@ -542,15 +539,6 @@ def inventory(g, shapes=None, *, examples: int = 3) -> Inventory:
     note = tally.note
     used_labels, used_types = set(), set()
 
-    def walk(container, node_id, depth):
-        for a in (*container.properties, *container.edges):
-            label = str(a.label)
-            used_labels.add(label)
-            if not label.startswith(onya_ns) and label not in sh.properties and (depth == 0 or label not in nested_ok):
-                value = a.target.id if hasattr(a, 'target') else a.value
-                note('labels' if depth == 0 else 'nested', label, str(node_id), (str(node_id), str(value)))
-            walk(a, node_id, depth + 1)
-
     for n in g.nodes.values():
         if {str(t) for t in n.types} & _META:
             continue
@@ -558,7 +546,12 @@ def inventory(g, shapes=None, *, examples: int = 3) -> Inventory:
         for t in map(str, n.types):
             if not t.startswith(onya_ns) and t not in sh.classes:
                 note('types', t, str(n.id), str(n.id))
-        walk(n, n.id, 0)
+        for nested, a in _own_then_nested(n):
+            label = str(a.label)
+            used_labels.add(label)
+            if not label.startswith(onya_ns) and label not in sh.properties and not (nested and label in nested_ok):
+                value = a.target.id if hasattr(a, 'target') else a.value
+                note('nested' if nested else 'labels', label, str(n.id), (str(n.id), str(value)))
 
     table = lambda kind: tally.table(kind, examples)  # noqa: E731
     unused = {'labels': sorted(pid for pid, p in sh.properties.items() if pid not in used_labels and not p.circum),
@@ -630,17 +623,26 @@ async def _stored_neighborhood(store, names, roots, hops, overlay_cls):
     return g
 
 
-def _below(parent):
-    '''`(parent, assertion)` for every assertion nested under assertion `parent`, at any depth.'''
-    for a in (*parent.properties, *parent.edges):
-        yield parent, a
-        yield from _below(a)
+def _own_then_nested(n):
+    '''`(nested, assertion)` for each assertion on node `n`, at any depth, depth first; False for `n`'s own.'''
+    for top in (*n.properties, *n.edges):
+        yield False, top
+        for a in _preorder(top):
+            yield True, a
 
 
 def _nested(container):
-    '''`(parent, assertion)` for every assertion nested under a node's own assertions, at any depth.'''
-    for parent in (*container.properties, *container.edges):
-        yield from _below(parent)
+    '''`(parent, assertion)` for every assertion nested under a node's own assertions, at any depth, depth first.'''
+    for top in (*container.properties, *container.edges):
+        stack = [(top, iter((*top.properties, *top.edges)))]  # explicit, not recursion: depth is unbounded
+        while stack:
+            parent, kids = stack[-1]
+            a = next(kids, None)
+            if a is None:
+                stack.pop()
+                continue
+            yield parent, a
+            stack.append((a, iter((*a.properties, *a.edges))))
 
 
 def _check_value(sh, registry, p, n, a, add, *, nested: bool = False) -> None:

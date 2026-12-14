@@ -200,8 +200,8 @@ def _write_prop_line(out, indent: str, label: str, value, nodebase, prefixes, te
 
 
 def _write_assertion(assertion, is_edge: bool, out, indent: str, nodebase, prefixes, bracket_curie: bool,
-                     textrefs: list, multiline: str = 'textref', ordered=frozenset(), skip=frozenset()):
-    '''Emit one assertion line, its ``@id`` / ``@as`` (if any), then recurse into its assertions.'''
+                     textrefs: list, multiline: str = 'textref'):
+    '''Emit one assertion line and its ``@id`` / ``@as`` (if any); `_write_assertions` writes what is nested.'''
     label = _format_label(assertion.label, prefixes, bracket_curie=bracket_curie)
     if not is_edge and assertion.label == ONYA_AS:
         # A node-level `@as` (a shape's default interpretation, kept as a property): write the
@@ -214,13 +214,10 @@ def _write_assertion(assertion, is_edge: bool, out, indent: str, nodebase, prefi
     child_indent = indent + '    '
     if assertion.id is not None:
         out.write(f'{child_indent}* @id: {shorten_node_id(assertion.id, nodebase)}\n')
-    # Emit `@as` for a set interpretation, at every depth (mirrors `@id`; the recursion below
-    # carries it into nested assertions). Phase 1 is always inline — no header factoring.
+    # Emit `@as` for a set interpretation, at every depth (mirrors `@id`). Phase 1 is always inline — no header
+    # factoring.
     if getattr(assertion, 'interp', None) is not None:
         out.write(f'{child_indent}* @as: {_format_interp(assertion.interp, prefixes)}\n')
-    # Recurse so nested properties AND nested edges round-trip at any depth
-    _write_assertions(assertion, out, child_indent, nodebase, prefixes, bracket_curie, textrefs, multiline,
-                      ordered, skip)
 
 
 def _position_key(a) -> tuple:
@@ -243,9 +240,11 @@ def _elidable(items) -> set:
     return {id(p) for p in found}
 
 
-def _write_assertions(container, out, indent: str, nodebase, prefixes, bracket_curie: bool, textrefs: list,
-                      multiline: str = 'textref', ordered=frozenset(), skip=frozenset()):
-    # `skip` holds ids of stamps an ancestor decided to elide; `ordered` the labels declared in the stanza
+def _child_order(container, ordered, skip) -> tuple[list, set]:
+    '''
+    `container`'s assertions in writing order, as `(assertion, is_edge)`, and the stamp ids to leave out under it:
+    `skip` (what its ancestors elide) plus the stamps of its own `@ordered` labels that need not be written.
+    '''
     skip = set(skip)
     for kind in (container.properties, container.edges):
         by_label: dict = {}
@@ -254,13 +253,29 @@ def _write_assertions(container, out, indent: str, nodebase, prefixes, bracket_c
         for label in by_label:
             if label in ordered:
                 skip |= _elidable(by_label[label])
-    for prop in sorted((p for p in container.properties if id(p) not in skip),
-                       key=lambda p: (str(p.label), _position_key(p))):
-        _write_assertion(prop, False, out, indent, nodebase, prefixes, bracket_curie, textrefs, multiline,
-                         ordered, skip)
-    for edge in sorted(container.edges, key=lambda e: (str(e.label), _position_key(e))):
-        _write_assertion(edge, True, out, indent, nodebase, prefixes, bracket_curie, textrefs, multiline,
-                         ordered, skip)
+    props = sorted((p for p in container.properties if id(p) not in skip),
+                   key=lambda p: (str(p.label), _position_key(p)))
+    edges = sorted(container.edges, key=lambda e: (str(e.label), _position_key(e)))
+    return [(p, False) for p in props] + [(e, True) for e in edges], skip
+
+
+def _write_assertions(container, out, indent: str, nodebase, prefixes, bracket_curie: bool, textrefs: list,
+                      multiline: str = 'textref', ordered=frozenset()):
+    '''Write `container`'s assertions at every depth, each followed by its own; `ordered` is the stanza's labels.'''
+    # An explicit stack of (assertions still to write, their indent, stamps to elide), not recursion, so nesting
+    # depth is unbounded.
+    items, skip = _child_order(container, ordered, ())
+    stack = [(iter(items), indent, skip)]
+    while stack:
+        todo, ind, skip = stack[-1]
+        nxt = next(todo, None)
+        if nxt is None:
+            stack.pop()
+            continue
+        a, is_edge = nxt
+        _write_assertion(a, is_edge, out, ind, nodebase, prefixes, bracket_curie, textrefs, multiline)
+        items, child_skip = _child_order(a, ordered, skip)
+        stack.append((iter(items), ind + '    ', child_skip))
 
 
 def write(

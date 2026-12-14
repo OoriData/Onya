@@ -139,7 +139,8 @@ def test_subgraph_hops(g):
     one = g.subgraph({A})
     assert ids(one) == {A, B, C} and one[B].one('name') == 'Bo' and not list(one[C].getprop('name'))
     assert ids(g.subgraph({A}, hops=2)) == {A, B, C, D}
-    assert g.subgraph({A}, hops=3)[D].one('name') == 'Di'
+    three = g.subgraph({A}, hops=3)  # held: a node keeps only a weak reference to its graph, which resolves 'name'
+    assert three[D].one('name') == 'Di'
     assert ids(g.subgraph({D}, hops=5)) == {D}  # nothing outward
 
 

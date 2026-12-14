@@ -200,17 +200,17 @@ class PostgresStore:
                 args.append(str(target))
                 sql += f" AND a.kind = 'E' AND ti.id = ${len(args)}"
             rows = await conn.fetch(sql, *args)
-            results = []
-            for r in rows:
-                if where is not None and not rel.where_matches_values(
-                        await _nested_prop_values(conn, r['assertion_pk'], str(where[0])), where):
-                    continue
-                target = r['value'] if r['kind'] == 'P' else I(r['target_id'])
-                ann_rows = await conn.fetch(
-                    "SELECT label, value FROM onya_assertion WHERE origin_assertion = $1 AND kind = 'P'",
-                    r['assertion_pk'])
-                annotations = {I(a['label']): a['value'] for a in ann_rows}
-                results.append((I(r['origin_id']), I(r['label']), target, annotations))
+            pks = [r['assertion_pk'] for r in rows]
+            if where is not None:  # one round trip for every candidate, not one each
+                nested = await _nested_prop_values(conn, pks, str(where[0]))
+                rows = [r for r in rows if rel.where_matches_values(nested.get(r['assertion_pk'], []), where)]
+                pks = [r['assertion_pk'] for r in rows]
+            annotations: dict = {}  # assertion_pk -> {label: value} of its direct properties, in one round trip
+            for a in await conn.fetch("SELECT origin_assertion, label, value FROM onya_assertion"
+                                      " WHERE origin_assertion = ANY($1::bigint[]) AND kind = 'P'", pks):
+                annotations.setdefault(a['origin_assertion'], {})[I(a['label'])] = a['value']
+            results = [(I(r['origin_id']), I(r['label']), r['value'] if r['kind'] == 'P' else I(r['target_id']),
+                        annotations.get(r['assertion_pk'], {})) for r in rows]
         for row in results:
             yield row
 
@@ -681,27 +681,31 @@ async def _create_pgq(conn) -> None:
     ''')
 
 
-async def _nested_prop_values(conn, apk: int, label: str) -> list:
+async def _nested_prop_values(conn, apks: list[int], label: str) -> dict[int, list]:
     '''
-    Every property value at ANY nesting depth under ``apk`` sharing ``label`` -- what
+    For each of ``apks``, every property value at ANY nesting depth under it sharing ``label`` -- what
     ``where=`` actually needs to search (see ``rel.where_matches_values``): `@confidence`
     nests under `@method`, itself nested under the matched assertion, so a direct-children
-    search would silently never find it. One recursive-CTE round trip per candidate row.
+    search would silently never find it. One recursive-CTE round trip for all of them, each
+    descendant carrying the candidate it is under; a candidate with no such value is absent.
     '''
     rows = await conn.fetch(
         '''
-        WITH RECURSIVE descendants(apk) AS (
-            SELECT assertion_pk FROM onya_assertion WHERE origin_assertion = $1
+        WITH RECURSIVE descendants(root, apk) AS (
+            SELECT origin_assertion, assertion_pk FROM onya_assertion WHERE origin_assertion = ANY($1::bigint[])
             UNION ALL
-            SELECT a.assertion_pk FROM onya_assertion a
+            SELECT d.root, a.assertion_pk FROM onya_assertion a
             JOIN descendants d ON a.origin_assertion = d.apk
         )
-        SELECT value FROM onya_assertion
-        WHERE assertion_pk IN (SELECT apk FROM descendants) AND label = $2 AND kind = 'P'
+        SELECT d.root, a.value FROM descendants d JOIN onya_assertion a ON a.assertion_pk = d.apk
+        WHERE a.label = $2 AND a.kind = 'P'
         ''',
-        apk, label,
+        apks, label,
     )
-    return [r['value'] for r in rows]
+    out: dict[int, list] = {}
+    for r in rows:
+        out.setdefault(r['root'], []).append(r['value'])
+    return out
 
 
 # --- write path (async mirror of _relational.write_graph) ---------------------------
@@ -731,6 +735,29 @@ async def _get_or_create_node(conn, ident_pk: int) -> int:
         return pk
     return await conn.fetchval(
         'INSERT INTO onya_node (ident_pk) VALUES ($1) RETURNING node_pk', ident_pk)
+
+
+async def _ensure_idents(conn, gpk: int, ids: list[str]) -> dict[str, int]:
+    '''`{id: ident_pk}` for `ids`, making the missing ones: two round trips however many there are.'''
+    found = {r['id']: r['ident_pk'] for r in await conn.fetch(
+        'SELECT id, ident_pk FROM onya_ident WHERE graph_pk = $1 AND id = ANY($2::text[])', gpk, ids)}
+    missing = [i for i in dict.fromkeys(ids) if i not in found]
+    if missing:
+        found.update({r['id']: r['ident_pk'] for r in await conn.fetch(
+            'INSERT INTO onya_ident (graph_pk, id) SELECT $1, unnest($2::text[]) RETURNING id, ident_pk',
+            gpk, missing)})
+    return found
+
+
+async def _ensure_nodes(conn, ident_pks: list[int]) -> dict[int, int]:
+    '''`{ident_pk: node_pk}` for `ident_pks`, making the missing nodes: two round trips however many there are.'''
+    found = {r['ident_pk']: r['node_pk'] for r in await conn.fetch(
+        'SELECT ident_pk, node_pk FROM onya_node WHERE ident_pk = ANY($1::bigint[])', ident_pks)}
+    missing = [i for i in dict.fromkeys(ident_pks) if i not in found]
+    if missing:
+        found.update({r['ident_pk']: r['node_pk'] for r in await conn.fetch(
+            'INSERT INTO onya_node (ident_pk) SELECT unnest($1::bigint[]) RETURNING ident_pk, node_pk', missing)})
+    return found
 
 
 async def _insert_assertion(conn, gpk, rec, origin_node, origin_assertion, target_ident, ident_pk) -> int:
@@ -767,17 +794,16 @@ async def _write_graph(conn, name: str, g, *, merge: bool) -> list:
             ident_cache[idv] = pk
         return pk
 
-    node_ident: dict[str, int] = {}
-    node_pk_by_id: dict[str, int] = {}
-    for nid, n in g.nodes.items():
-        ipk = await ensure_ident(nid)
-        node_ident[str(nid)] = ipk
-        npk = await _get_or_create_node(conn, ipk)
-        node_pk_by_id[str(nid)] = npk
-        for t in sorted(n.types, key=str):
-            await conn.execute(
-                'INSERT INTO onya_node_type (node_pk, type_iri) VALUES ($1,$2)'
-                ' ON CONFLICT DO NOTHING', npk, str(t))
+    # Every node's ident, node row and types in a handful of round trips, not several per node
+    ident_cache.update(await _ensure_idents(conn, gpk, [str(nid) for nid in g.nodes]))
+    node_ident: dict[str, int] = {str(nid): ident_cache[str(nid)] for nid in g.nodes}
+    npk_by_ipk = await _ensure_nodes(conn, list(node_ident.values()))
+    node_pk_by_id: dict[str, int] = {nid: npk_by_ipk[ipk] for nid, ipk in node_ident.items()}
+    typed = [(node_pk_by_id[str(nid)], str(t)) for nid, n in g.nodes.items() for t in sorted(n.types, key=str)]
+    if typed:
+        await conn.execute('INSERT INTO onya_node_type (node_pk, type_iri)'
+                           ' SELECT * FROM unnest($1::bigint[], $2::text[]) ON CONFLICT DO NOTHING',
+                           [pk for pk, _ in typed], [t for _, t in typed])
 
     for nid, n in g.nodes.items():
         src_ident = node_ident[str(nid)]

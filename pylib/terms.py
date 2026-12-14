@@ -118,15 +118,13 @@ def unknown_reserved_terms(g) -> dict:
         if local and '/' not in local and '#' not in local and local not in RESERVED:
             found.setdefault(I(str(term)), []).append(use)
 
-    def walk(container) -> None:
-        for a in (*container.properties, *container.edges):
-            check(a.label, a)
-            walk(a)
+    from onya.graph import _preorder  # here, not at the top: onya.graph imports this module
 
     for n in g.nodes.values():
         for t in n.types:
             check(t, n)
-        walk(n)
+        for a in _preorder(n):
+            check(a.label, a)
     return found
 
 # Onya interpretation vocabulary (the data-contract "interpretation" names). `@as: number`

@@ -41,7 +41,7 @@ from dataclasses import dataclass
 
 from amara.iri import I
 
-from onya.graph import GraphMergeError, edge, fold_prefixes, graph, node
+from onya.graph import GraphMergeError, _children, _preorder, edge, fold_prefixes, graph, node
 from onya.store.base import OverlayCandidate, ShadowedConflict
 from onya.terms import ONYA_INTERP, ONYA_METHOD_REL, ONYA_CONFIDENCE_REL
 
@@ -207,30 +207,33 @@ class ARecord:
 
 
 def iter_records(node) -> list[ARecord]:
-    '''Flatten a node's assertions (recursively) into pre-order ``ARecord``s with hashes.'''
+    '''Flatten a node's assertions (at any depth) into pre-order ``ARecord``s with hashes.'''
     records: list[ARecord] = []
-
-    def walk(container, parent, origin_key: str):
-        for a in list(container.properties) + list(container.edges):
-            is_edge = isinstance(a, edge)
-            kind = 'E' if is_edge else 'P'
-            label = str(a.label)
-            if is_edge:
-                target_id = str(a.target.id)
-                value = None
-                payload = target_id
-            else:
-                target_id = None
-                value = str(a.value)
-                payload = value
-            sk = skeleton_hash(kind, origin_key, label, payload)
-            eid = str(a.id) if a.id is not None else None
-            interp = str(a.interp) if a.interp is not None else None
-            records.append(ARecord(a, parent, kind, label, target_id, value, interp, eid, sk))
-            child_key = eid if eid is not None else hexhash(sk)
-            walk(a, a, child_key)
-
-    walk(node, None, str(node.id))
+    # (children still to visit, their parent assertion, its origin key): explicit, not recursion, so depth is unbounded
+    stack = [(_children(node), None, str(node.id))]
+    while stack:
+        kids, parent, origin_key = stack[-1]
+        a = next(kids, None)
+        if a is None:
+            stack.pop()
+            continue
+        is_edge = isinstance(a, edge)
+        kind = 'E' if is_edge else 'P'
+        label = str(a.label)
+        if is_edge:
+            target_id = str(a.target.id)
+            value = None
+            payload = target_id
+        else:
+            target_id = None
+            value = str(a.value)
+            payload = value
+        sk = skeleton_hash(kind, origin_key, label, payload)
+        eid = str(a.id) if a.id is not None else None
+        interp = str(a.interp) if a.interp is not None else None
+        records.append(ARecord(a, parent, kind, label, target_id, value, interp, eid, sk))
+        child_key = eid if eid is not None else hexhash(sk)
+        stack.append((_children(a), a, child_key))
     return records
 
 
@@ -517,17 +520,7 @@ def where_matches_object(assertion_obj, where: tuple | None) -> bool:
     if where is None:
         return True
     label = str(where[0])
-    values = []
-
-    def walk(container):
-        for p in container.properties:
-            if str(p.label) == label:
-                values.append(p.value)
-            walk(p)
-        for e in container.edges:
-            walk(e)
-
-    walk(assertion_obj)
+    values = [a.value for a in _preorder(assertion_obj) if not isinstance(a, edge) and str(a.label) == label]
     return where_matches_values(values, where)
 
 

@@ -558,12 +558,42 @@ def _merge_anonymous_skeleton_group(rows: list) -> list:
     return survivors
 
 
+def _children(container) -> Iterator[assertion]:
+    '''A container's direct assertions, properties then edges, each set snapshotted as it is reached.'''
+    yield from list(container.properties)
+    yield from list(container.edges)
+
+
+def _preorder(container) -> Iterator[assertion]:
+    '''
+    Every assertion nested under `container` (a node or an assertion), depth first, each before its own children,
+    properties before edges at each level. Iterative, so nesting depth is not bounded by the recursion limit. A
+    caller may remove a yielded assertion mid-iteration.
+    '''
+    stack = [_children(container)]
+    while stack:
+        a = next(stack[-1], None)
+        if a is None:
+            stack.pop()
+        else:
+            yield a
+            stack.append(_children(a))
+
+
 def _merge_container(container) -> None:
     '''
     Collapse the direct child assertions of `container` (a node or an assertion) into one
-    occurrence each per the SPEC identity rules, then recurse into the survivors.
+    occurrence each per the SPEC identity rules, then do the same under each survivor (an explicit stack, not
+    recursion, so nesting depth is not bounded by the interpreter's recursion limit).
     Order-independent and idempotent: re-running on an already-merged container is a no-op.
     '''
+    stack = [container]
+    while stack:
+        _merge_children(stack.pop(), stack)
+
+
+def _merge_children(container, stack: list) -> None:
+    '''Merge `container`'s direct child assertions; push the survivors onto `stack`.'''
     for attr in ('properties', 'edges'):
         identified: list = []
         anon_by_skeleton: dict = {}
@@ -578,8 +608,7 @@ def _merge_container(container) -> None:
             kept.extend(_merge_anonymous_skeleton_group(group))
 
         setattr(container, attr, set(kept))
-        for a in kept:
-            _merge_container(a)
+        stack.extend(kept)
 
 
 class graph(MutableMapping):
@@ -737,16 +766,9 @@ class graph(MutableMapping):
         return self
 
     def _iter_assertions(self) -> Iterator[assertion]:
-        '''Yield every assertion in the graph, recursively (properties then edges).'''
-        def rec(container):
-            for a in list(container.properties):
-                yield a
-                yield from rec(a)
-            for a in list(container.edges):
-                yield a
-                yield from rec(a)
+        '''Yield every assertion in the graph, at any depth (properties then edges).'''
         for n in self.nodes.values():
-            yield from rec(n)
+            yield from _preorder(n)
 
     def _rebind_node_targets(self) -> None:
         '''
@@ -882,10 +904,16 @@ class graph(MutableMapping):
         late: list[tuple[edge, assertion]] = []  # edges aimed at an assertion: resolved once all exist
 
         def copy_into(src, dst) -> None:
+            # An explicit stack of (original, copy) containers, not recursion, so depth is unbounded.
+            stack = [(src, dst)]
+            while stack:
+                copy_children(*stack.pop(), stack)
+
+        def copy_children(src, dst, stack: list) -> None:
             for p in src.properties:
                 np_ = dst.add_property(p.label, p.value, interp=p.interp)
                 register(p, np_)
-                copy_into(p, np_)
+                stack.append((p, np_))
             for e in src.edges:
                 if isinstance(e.target, node):
                     target = out.nodes.get(e.target.id)
@@ -897,7 +925,7 @@ class graph(MutableMapping):
                     ne = dst.add_edge(e.label, None)  # placeholder, bound below
                     late.append((e, ne))
                 register(e, ne)
-                copy_into(e, ne)
+                stack.append((e, ne))
 
         def register(old, new) -> None:
             copies[id(old)] = new
@@ -1028,16 +1056,7 @@ class graph(MutableMapping):
                 return False
             return True
 
-        def walk(container):
-            # Iterate snapshots so a caller may remove a yielded assertion mid-iteration.
-            for p in list(container.properties):
-                yield p
-                if deep:
-                    yield from walk(p)
-            for e in list(container.edges):
-                yield e
-                if deep:
-                    yield from walk(e)
+        walk = _preorder if deep else _children  # both iterate snapshots: a caller may remove a yielded assertion
 
         # Pick the walk roots. The common case — `origin` is an existing node id — is O(1)
         # and preserves match()'s historical performance; anything else walks every node and

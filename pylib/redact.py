@@ -58,12 +58,15 @@ def redact(g, viewer, policy, *, shapes=None):
     def prune(container) -> bool:
         '''Remove refused assertions under `container`, at every depth; True if anything went.'''
         lost = False
-        for a in [*container.properties, *container.edges]:
-            if refused(a.label):
-                (container.remove_edge if hasattr(a, 'target') else container.remove_property)(a)
-                lost = True
-            else:
-                lost |= prune(a)
+        stack = [container]  # explicit, not recursion, so nesting depth is unbounded
+        while stack:
+            c = stack.pop()
+            for a in [*c.properties, *c.edges]:
+                if refused(a.label):
+                    (c.remove_edge if hasattr(a, 'target') else c.remove_property)(a)
+                    lost = True
+                else:
+                    stack.append(a)
         return lost
 
     for n in out.nodes.values():
