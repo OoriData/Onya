@@ -27,10 +27,10 @@ class UnknownSchemaVersion(StoreError):
     than silently reading rows whose structural identity was computed by a different
     algorithm.
     '''
-    def __init__(self, found, expected):
+    def __init__(self, found, expected, hint=None):
         self.found = found
         self.expected = expected
         super().__init__(
             f'Unrecognized store schema version {found!r} (this build understands {expected!r}); '
-            f'refusing to open. Rebuild the store or upgrade Onya.'
+            f'refusing to open. {hint or "Rebuild the store or upgrade Onya."}'
         )

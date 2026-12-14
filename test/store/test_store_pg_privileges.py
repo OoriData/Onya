@@ -107,3 +107,44 @@ async def test_from_pool_without_ensure_opens_what_is_provisioned_and_creates_no
         assert await pool.fetchval("SELECT to_regclass('onya_meta')") is None
     finally:
         await pool.close()
+
+
+# The schema-version-1 anonymous-row index, as 0.7.3 made it (#101)
+V1_INDEX = ("CREATE UNIQUE INDEX onya_assertion_skeleton ON onya_assertion (graph_pk, skeleton_hash,"
+            " COALESCE(interp, '')) WHERE ident_pk IS NULL")
+
+
+async def test_a_version_1_store_is_upgraded_by_its_owner_and_refused_with_instructions_to_a_data_only_role(app_role):
+    asyncpg = pytest.importorskip('asyncpg')
+    from onya.store.exceptions import UnknownSchemaVersion
+    from onya.store.postgres import PostgresStore
+    role, pw, _ = app_role
+    admin = await asyncpg.connect(PG_DSN)
+    try:
+        # Put the shared store back to version 1, holding some data
+        async with await connect(PG_DSN) as st:
+            await st.put(NAME, literate.read(DOC).graph)
+        await admin.execute('DROP INDEX onya_assertion_anon')
+        await admin.execute(V1_INDEX)
+        await admin.execute("UPDATE onya_meta SET value = '1' WHERE key = 'schema_version'")
+
+        with pytest.raises(UnknownSchemaVersion, match='Opening it once as a role that may change the schema'):
+            await connect(_dsn_as(role, pw))
+        pool = await asyncpg.create_pool(_dsn_as(role, pw), min_size=1, max_size=2)
+        try:
+            with pytest.raises(UnknownSchemaVersion, match='Upgrading a store'):
+                await PostgresStore.from_pool(pool, ensure=False)
+        finally:
+            await pool.close()
+
+        async with await connect(PG_DSN) as st:  # the owner upgrades it
+            g = await st.get(NAME)
+        assert g['http://example.org/lib/ada'].any_prop_value('schema:name') == 'Ada Lovelace'
+        assert await admin.fetchval("SELECT value FROM onya_meta WHERE key = 'schema_version'") == '2'
+        assert await admin.fetchval("SELECT to_regclass('onya_assertion_skeleton')") is None
+        async with await connect(_dsn_as(role, pw)) as st:  # and now the data-only role opens it
+            await st.drop(NAME)
+    finally:
+        async with await connect(PG_DSN):  # leave the shared store at the current version whatever happened
+            pass
+        await admin.close()

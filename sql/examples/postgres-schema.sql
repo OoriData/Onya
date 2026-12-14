@@ -1,4 +1,4 @@
--- Onya PostgreSQL store schema — EXAMPLE ONLY (generated from onya 0.6.2)
+-- Onya PostgreSQL store schema — EXAMPLE ONLY (generated from onya 0.7.4)
 --
 -- Onya creates and upgrades this schema itself whenever a store is opened (DDL only for what's
 -- missing, so a data-only role can open a store provisioned by this script), so most deployments
@@ -34,12 +34,12 @@ CREATE TABLE IF NOT EXISTS onya_edge_hop ( assertion_pk BIGINT PRIMARY KEY REFER
 CREATE INDEX IF NOT EXISTS onya_assertion_origin_node ON onya_assertion (graph_pk, origin_node, label);
 CREATE INDEX IF NOT EXISTS onya_assertion_origin_assertion ON onya_assertion (graph_pk, origin_assertion, label);
 CREATE INDEX IF NOT EXISTS onya_assertion_target ON onya_assertion (graph_pk, target_ident);
-CREATE UNIQUE INDEX IF NOT EXISTS onya_assertion_skeleton ON onya_assertion (graph_pk, skeleton_hash, COALESCE(interp, '')) WHERE ident_pk IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS onya_assertion_anon ON onya_assertion (graph_pk, COALESCE(origin_assertion, 0), skeleton_hash, COALESCE(interp, '')) WHERE ident_pk IS NULL;
 CREATE INDEX IF NOT EXISTS onya_edge_hop_source ON onya_edge_hop (source_ident, label);
 
 -- Version keys (onya checks these on open and refuses a store built by a different algorithm)
 
-INSERT INTO onya_meta (key, value) VALUES ('schema_version', '1'), ('skeleton_hash_version', '1') ON CONFLICT (key) DO NOTHING;
+INSERT INTO onya_meta (key, value) VALUES ('schema_version', '2'), ('skeleton_hash_version', '1') ON CONFLICT (key) DO NOTHING;
 
 -- Search (SearchStore). Without pg_trgm, search still works, ranked in-process and unindexed
 

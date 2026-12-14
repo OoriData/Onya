@@ -182,6 +182,31 @@ async def test_interp_one_put_bringing_a_new_contract_and_a_contract_free_duplic
         assert canon(await store.get(NAME)) == want
 
 
+
+async def test_interp_the_same_nested_assertion_under_two_contracts(store):
+    # A child's skeleton doesn't include its parent's interp, so these two notes share one (#101)
+    a = DOCHEADER + '\n# Chuks [Person]\n\n* age: 28\n  * @as: number\n  * note: x\n'
+    b = DOCHEADER + '\n# Chuks [Person]\n\n* age: 28\n  * @as: text\n  * note: x\n'
+    await store.put(NAME, parse(a))
+    await store.put(NAME, parse(b))
+    assert canon(await store.get(NAME)) == canon(reference(a, b))
+
+
+@pytest.mark.parametrize('puts', [
+    # two contracts in one put: the stored contract-free row is dropped, with its note
+    ['* age: 28\n  * @as: number\n* age: 28\n  * @as: text\n'],
+    # one at a time: the first adopts it, note and all, and the second stands beside it
+    ['* age: 28\n  * @as: number\n', '* age: 28\n  * @as: text\n'],
+    # nested, under an edge the stored note sits beside
+    ['* knows -> Ify\n  * age: 28\n    * @as: number\n  * age: 28\n    * @as: text\n'],
+])
+async def test_interp_a_stored_contract_free_row_meeting_new_contracts(store, puts):
+    a = DOCHEADER + '\n# Chuks [Person]\n\n* age: 28\n  * note: under it\n* knows -> Ify\n  * age: 28\n    * note: n\n'
+    docs = [a] + [DOCHEADER + '\n# Chuks [Person]\n\n' + p for p in puts]
+    for d in docs:
+        await store.put(NAME, parse(d))
+    assert canon(await store.get(NAME)) == canon(reference(*docs))
+
 # --- id-space collision -------------------------------------------------------------
 
 async def test_id_space_collision_raises(store):

@@ -146,7 +146,7 @@ def test_ensure_schema_direct_version_gate():
     conn = sqlite3.connect(':memory:')
     cur = conn.cursor()
     ensure_schema(cur, SQLITE)
-    cur.execute("UPDATE onya_meta SET value = '2' WHERE key = 'schema_version'")
+    cur.execute("UPDATE onya_meta SET value = '99' WHERE key = 'schema_version'")
     with pytest.raises(UnknownSchemaVersion):
         ensure_schema(cur, SQLITE)
     conn.close()

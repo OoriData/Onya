@@ -595,20 +595,15 @@ def _subgraph_blocking(conn, name: str, root_ids: set[str], hops: int) -> graph:
 def _add_blocking(cur, name, origin, label, target_or_value, *, kind, interp, id_):
     rel.ensure_schema(cur, SQLITE)
     gpk = rel._get_or_create_graph(cur, name)
-    o_ipk = rel._get_or_create_ident(cur, gpk, origin)
-    o_npk = rel._get_or_create_node(cur, o_ipk)
     payload = str(target_or_value)
-    sk = rel.skeleton_hash(kind, origin, label, payload)
-    target_ident = rel._get_or_create_ident(cur, gpk, payload) if kind == 'E' else None
+    ident = {i: rel._get_or_create_ident(cur, gpk, i) for i in [origin] + ([payload] if kind == 'E' else [])
+             + ([id_] if id_ else [])}
+    o_npk = rel._get_or_create_node(cur, ident[origin])
     rec = rel.ARecord(obj=object(), parent=None, kind=kind, label=label,
                       target_id=payload if kind == 'E' else None,
                       value=None if kind == 'E' else payload, interp=interp,
-                      explicit_id=id_, skeleton=sk)
-    if id_ is not None:
-        rel._put_identified(cur, gpk, rec, o_npk, None, target_ident,
-                            lambda idv: rel._get_or_create_ident(cur, gpk, idv), o_ipk)
-    else:
-        rel._put_anonymous(cur, gpk, rec, o_npk, None, target_ident, o_ipk)
+                      explicit_id=id_, skeleton=rel.skeleton_hash(kind, origin, label, payload))
+    rel.write_assertions(cur, gpk, [(origin, [rec])], {origin: o_npk}, {origin: ident[origin]}, ident)
 
 
 def _remove_blocking(cur, name, origin, label, target_or_value, *, kind):

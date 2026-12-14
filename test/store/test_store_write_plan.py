@@ -46,21 +46,36 @@ def test_an_occurrence_with_an_interp_is_planned_before_a_contract_free_one_whic
 def test_a_stored_row_without_an_interp_adopts_the_incoming_one():
     body = '# a\n* age: 36\n  * @as: number\n'
     (rec,) = iter_records(parse(DOCHEADER + body)[A])
-    p, _, _ = plan(body, anon={rec.skeleton: [(100, None)]})
+    p, _, _ = plan(body, anon={(None, rec.skeleton): [(100, None)]})
     assert not p.rows and p.interp_updates == {100: NUMBER}
 
 
 def test_a_contract_free_occurrence_among_two_contracts_is_dropped_with_everything_under_it():
     body = '# a\n* age: 36\n  * note: under it\n'
     rec = iter_records(parse(DOCHEADER + body)[A])[0]
-    p, _, _ = plan(body, anon={rec.skeleton: [(100, NUMBER), (101, INTEGER)]})
+    p, _, _ = plan(body, anon={(None, rec.skeleton): [(100, NUMBER), (101, INTEGER)]})
     assert not p.rows and not p.interp_updates
+
+
+def test_a_stored_row_without_an_interp_meeting_two_contracts_is_deleted_and_both_inserted():
+    body = '# a\n* age: 36\n  * @as: number\n* age: 36\n  * @as: integer\n* age: 36\n'
+    rec = iter_records(parse(DOCHEADER + body)[A])[0]
+    p, _, _ = plan(body, anon={(None, rec.skeleton): [(100, None)]})
+    assert p.deletes == [100] and not p.interp_updates
+    assert sorted(r.interp for r in p.rows) == sorted([NUMBER, INTEGER])  # the contract-free one is dropped
+
+
+def test_a_stored_row_under_another_parent_is_not_matched():
+    body = '# a\n* age: 36\n  * note: x\n'
+    note = iter_records(parse(DOCHEADER + body)[A])[1]
+    p, _, _ = plan(body, anon={(999, note.skeleton): [(100, None)]})  # the same note, under some other row
+    assert [r.rec.label.rsplit('/', 1)[-1] for r in p.rows] == ['age', 'note']
 
 
 def test_children_of_a_merged_row_go_under_the_stored_row():
     body = '# a\n* age: 36\n  * note: new\n'
     rec = iter_records(parse(DOCHEADER + body)[A])[0]
-    p, _, _ = plan(body, anon={rec.skeleton: [(100, None)]})
+    p, _, _ = plan(body, anon={(None, rec.skeleton): [(100, None)]})
     (note,) = p.rows
     assert note.origin_assertion == 100 and note.origin_node is None
 

@@ -29,10 +29,11 @@ contract-free incoming assertion whose skeleton is already represented by *two o
 differing contracts* adopts neither and is dropped. Because "merge semantics are the write
 semantics", ``classify_anonymous`` follows the model (the ruling), not the older pseudocode.
 
-Second discrepancy: the architecture doc's ``onya_assertion_skeleton`` unique index omits a
+Second discrepancy: the architecture doc's original unique index omitted a
 predicate. It must be *partial* over anonymous rows only (``WHERE ident_pk IS NULL``), else an
 identified assertion and an anonymous one sharing a skeleton and interp collide — which Rule 3
-explicitly permits. Corrected in ``ddl_statements``.
+explicitly permits. Corrected in ``ddl_statements``, where it is also per parent row (schema
+version 2, ``onya_assertion_anon``; #101).
 '''
 
 import hashlib
@@ -49,7 +50,15 @@ from onya.terms import ONYA_INTERP, ONYA_METHOD_REL, ONYA_CONFIDENCE_REL
 TEXT_INTERP = ONYA_INTERP('text')
 
 SKELETON_HASH_VERSION = '1'
-SCHEMA_VERSION = '1'
+SCHEMA_VERSION = '2'
+
+# From an older schema version to the next, run by ``ensure_schema`` once the current DDL has run (#101)
+MIGRATIONS = {
+    # 1 -> 2: the anonymous-row unique index is per parent row (``onya_assertion_anon``), not per graph
+    '1': ['DROP INDEX IF EXISTS onya_assertion_skeleton'],
+}
+UPGRADE_HINT = ('An older onya made this store. Opening it once as a role that may change the schema (e.g. its '
+                'owner) upgrades it; see "Upgrading a store" under 0.7.4 in onya\'s CHANGELOG.md.')
 
 _SEP = b'\x1f'  # field separator; cannot occur in an IRI
 
@@ -155,10 +164,11 @@ def ddl_statements(d: Dialect) -> list[str]:
         ' ON onya_assertion (graph_pk, target_ident)',
         # Partial (anonymous-only) unique index. Rule 3 lets an identified assertion coexist
         # with an anonymous one of the same skeleton and interp, so the uniqueness backstop
-        # must exclude identified rows — otherwise the two collide. (The architecture doc's
-        # DDL omits this predicate; corrected here. See module docstring.)
-        'CREATE UNIQUE INDEX IF NOT EXISTS onya_assertion_skeleton'
-        " ON onya_assertion (graph_pk, skeleton_hash, COALESCE(interp, ''))"
+        # must exclude identified rows — otherwise the two collide. Per parent row: a child's
+        # skeleton doesn't include its parent's interp, so the same child under two rows that
+        # differ only by interp has one skeleton (#101).
+        'CREATE UNIQUE INDEX IF NOT EXISTS onya_assertion_anon'
+        " ON onya_assertion (graph_pk, COALESCE(origin_assertion, 0), skeleton_hash, COALESCE(interp, ''))"
         ' WHERE ident_pk IS NULL',
         'CREATE INDEX IF NOT EXISTS onya_edge_hop_source ON onya_edge_hop (source_ident, label)',
     ]
@@ -295,6 +305,7 @@ class PlannedRow:
 class WritePlan:
     rows: list[PlannedRow]             # a parent before its children, so keys can ascend
     interp_updates: dict[int, str]     # existing assertion_pk -> the interp it adopts
+    deletes: list[int]                 # existing contract-free rows that two contracts displace, children and all
 
 
 def plan_assertions(recs_by_node, node_pk: dict, node_ident: dict, ident: dict,
@@ -306,12 +317,22 @@ def plan_assertions(recs_by_node, node_pk: dict, node_ident: dict, ident: dict,
     recs_by_node -- ``[(node id, iter_records(node)), ...]``
     node_pk / node_ident -- node id -> its ``node_pk`` / ``ident_pk``
     ident -- id -> ``ident_pk``, for every edge target and explicit assertion id in the records
-    anon -- skeleton -> ``[(assertion_pk, interp), ...]``: the stored anonymous rows with those skeletons
+    anon -- ``(parent assertion_pk or None, skeleton)`` -> ``[(assertion_pk, interp), ...]``: the stored anonymous
+        rows with those skeletons, under each parent row (None for a node's own assertions)
     named -- ``ident_pk`` -> ``(assertion_pk, skeleton, interp)``: the stored identified rows with those ids
 
     ``anon`` and ``named`` are updated as the plan goes. Raises ``GraphMergeError`` on a Rule 1 violation.
+
+    A stored contract-free row that this write brings two or more contracts for is deleted, with everything under
+    it, and the contracts inserted, as ``graph.union`` drops it; with one contract it adopts it.
     '''
-    plan = WritePlan([], {})
+    plan = WritePlan([], {}, [])
+    # skeleton -> the anonymous records with a contract: what else a write brings for a stored contract-free row
+    contracts: dict[bytes, list] = {}
+    for _, recs in recs_by_node:
+        for rec in recs:
+            if rec.explicit_id is None and rec.interp is not None:
+                contracts.setdefault(rec.skeleton, []).append(rec)
     planned: dict[int, PlannedRow] = {}  # provisional key -> its row, so a later adoption can set its interp
 
     def adopt(pk: int, interp: str) -> None:
@@ -359,10 +380,18 @@ def plan_assertions(recs_by_node, node_pk: dict, node_ident: dict, ident: dict,
                         adopt(apk, rec.interp)
                         named[aipk] = (apk, sk_db, rec.interp)
             else:
-                existing = anon.setdefault(rec.skeleton, [])
+                existing = anon.setdefault((origin_assertion, rec.skeleton), [])
                 action, apk, set_interp = classify_anonymous(existing, rec.interp)
                 if action == 'drop':
                     continue
+                # Same skeleton means same level, so every parent of these is decided already
+                if set_interp is not None and apk >= 0 and any(
+                        r.interp != rec.interp
+                        and (None if r.parent is None else pk_by_obj.get(id(r.parent), False)) == origin_assertion
+                        for r in contracts[rec.skeleton]):
+                    plan.deletes.append(apk)
+                    existing.remove((apk, None))
+                    action, set_interp = 'insert', None
                 if action == 'insert':
                     apk = insert(rec, origin_node, origin_assertion, target_ident, None, edge_source)
                     existing.append((apk, rec.interp))
@@ -380,6 +409,14 @@ def ensure_schema(cur, dialect: Dialect) -> None:
     from onya.store.exceptions import UnknownSchemaVersion
     for stmt in ddl_statements(dialect):
         cur.execute(stmt)
+    cur.execute("SELECT value FROM onya_meta WHERE key = 'schema_version'")
+    row = cur.fetchone()
+    version = row[0] if row is not None else SCHEMA_VERSION
+    while version in MIGRATIONS:
+        for stmt in MIGRATIONS[version]:
+            cur.execute(stmt)
+        version = str(int(version) + 1)
+        cur.execute("UPDATE onya_meta SET value = ? WHERE key = 'schema_version'", (version,))
     for key, expected in (('schema_version', SCHEMA_VERSION),
                           ('skeleton_hash_version', SKELETON_HASH_VERSION)):
         cur.execute('SELECT value FROM onya_meta WHERE key = ?', (key,))
@@ -430,14 +467,14 @@ def _get_or_create_node(cur, ident_pk: int) -> int:
 
 
 def _insert_assertion(cur, graph_pk, rec: ARecord, origin_node, origin_assertion,
-                      target_ident, ident_pk) -> int:
+                      target_ident, ident_pk, interp) -> int:
     cur.execute(
         'INSERT INTO onya_assertion'
         ' (graph_pk, kind, origin_node, origin_assertion, label, target_ident, value,'
         '  ident_pk, interp, skeleton_hash)'
         ' VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         (graph_pk, rec.kind, origin_node, origin_assertion, rec.label, target_ident,
-         rec.value, ident_pk, rec.interp, rec.skeleton),
+         rec.value, ident_pk, interp, rec.skeleton),
     )
     return cur.lastrowid
 
@@ -498,78 +535,57 @@ def write_graph(cur, name: str, g, *, merge: bool, dialect: Dialect = SQLITE) ->
             ident_cache[idv] = pk
         return pk
 
-    # Stratum 0: node idents, node rows, node types.
-    node_ident: dict[str, int] = {}
-    node_pk_by_id: dict[str, int] = {}
+    # Node idents, node rows, node types, then every id the assertions need
+    recs_by_node = [(str(nid), iter_records(n)) for nid, n in g.nodes.items()]
+    node_ident = {nid: ensure_ident(nid) for nid, _ in recs_by_node}
+    node_pk = {nid: _get_or_create_node(cur, ipk) for nid, ipk in node_ident.items()}
     for nid, n in g.nodes.items():
-        ipk = ensure_ident(nid)
-        node_ident[str(nid)] = ipk
-        npk = _get_or_create_node(cur, ipk)
-        node_pk_by_id[str(nid)] = npk
+        npk = node_pk[str(nid)]
         for t in sorted(n.types, key=str):
             # Idempotent on re-put; a guarded insert keeps the DDL the only dialect divergence.
             cur.execute('SELECT 1 FROM onya_node_type WHERE node_pk = ? AND type_iri = ?', (npk, str(t)))
             if cur.fetchone() is None:
                 cur.execute('INSERT INTO onya_node_type (node_pk, type_iri) VALUES (?, ?)', (npk, str(t)))
-
-    # Strata 1..n: assertions, per node, a parent row before its children (see iter_records).
-    for nid, n in g.nodes.items():
-        src_ident = node_ident[str(nid)]
-        pk_by_obj: dict[int, int] = {}
-        for rec in iter_records(n):
-            if rec.parent is None:
-                origin_node, origin_assertion = node_pk_by_id[str(nid)], None
-                edge_source = src_ident
-            else:
-                parent_pk = pk_by_obj.get(id(rec.parent))
-                if parent_pk is None:      # parent was dropped (NULL-adopts) — skip its subtree
-                    continue
-                origin_node, origin_assertion = None, parent_pk
-                edge_source = None         # nested edges are reified-graph structure, not base hops
-            target_ident = ensure_ident(rec.target_id) if rec.kind == 'E' else None
-
-            if rec.explicit_id is not None:
-                apk = _put_identified(cur, graph_pk, rec, origin_node, origin_assertion,
-                                      target_ident, ensure_ident, edge_source)
-            else:
-                apk = _put_anonymous(cur, graph_pk, rec, origin_node, origin_assertion,
-                                     target_ident, edge_source)
-            if apk is not None:
-                pk_by_obj[id(rec.obj)] = apk
+    for _, recs in recs_by_node:
+        for rec in recs:
+            for idv in (rec.target_id, rec.explicit_id):
+                if idv is not None:
+                    ensure_ident(idv)
+    write_assertions(cur, graph_pk, recs_by_node, node_pk, node_ident, ident_cache)
 
     bump_rev(cur, name)
     return write_prefixes(cur, graph_pk, getattr(g, 'prefixes', None))
 
 
-def _put_identified(cur, graph_pk, rec, origin_node, origin_assertion, target_ident,
-                    ensure_ident, edge_source):
-    '''Rule 1: an identified assertion matches on its ident; skeleton and interp must agree.'''
-    aipk = ensure_ident(rec.explicit_id)
-    cur.execute(
-        'SELECT assertion_pk, skeleton_hash, interp FROM onya_assertion'
-        ' WHERE graph_pk = ? AND ident_pk = ?',
-        (graph_pk, aipk),
-    )
-    row = cur.fetchone()
-    if row is not None:
-        apk, sk_db, interp_db = row[0], bytes(row[1]), row[2]
-        if sk_db != rec.skeleton:
-            raise GraphMergeError(
-                f'Assertion id {rec.explicit_id!r} has a stored skeleton differing from the '
-                f'incoming one (Rule 1: same id implies same skeleton).'
-            )
-        if interp_db is not None and rec.interp is not None and interp_db != rec.interp:
-            raise GraphMergeError(
-                f'Assertion id {rec.explicit_id!r} carries a differing interpretation: '
-                f'{interp_db!r} vs {rec.interp!r}.'
-            )
-        if interp_db is None and rec.interp is not None:
-            cur.execute('UPDATE onya_assertion SET interp = ? WHERE assertion_pk = ?',
-                        (rec.interp, apk))
-        return apk
-    apk = _insert_assertion(cur, graph_pk, rec, origin_node, origin_assertion, target_ident, aipk)
-    _maybe_edge_hop(cur, apk, rec, edge_source, target_ident)
-    return apk
+def write_assertions(cur, graph_pk, recs_by_node, node_pk: dict, node_ident: dict, ident: dict) -> None:
+    '''
+    Write ``recs_by_node`` (``[(node id, iter_records(node)), ...]``) under ``graph_pk`` by the write-path merge:
+    read the stored rows the records could merge with, plan (``plan_assertions``), then write. ``ident`` maps every
+    node id, edge target and explicit assertion id in the records to its ``ident_pk``.
+    '''
+    anon: dict = {}
+    for sk in {r.skeleton for _, recs in recs_by_node for r in recs if r.explicit_id is None}:
+        cur.execute('SELECT assertion_pk, origin_assertion, interp FROM onya_assertion'
+                    ' WHERE graph_pk = ? AND skeleton_hash = ? AND ident_pk IS NULL', (graph_pk, sk))
+        for apk, parent, interp in cur.fetchall():
+            anon.setdefault((parent, sk), []).append((apk, interp))
+    named = {}
+    for ipk in {ident[r.explicit_id] for _, recs in recs_by_node for r in recs if r.explicit_id is not None}:
+        cur.execute('SELECT assertion_pk, skeleton_hash, interp FROM onya_assertion WHERE ident_pk = ?', (ipk,))
+        row = cur.fetchone()
+        if row is not None:
+            named[ipk] = (row[0], bytes(row[1]), row[2])
+    plan = plan_assertions(recs_by_node, node_pk, node_ident, ident, anon, named)
+
+    cur.executemany('DELETE FROM onya_assertion WHERE assertion_pk = ?', [(pk,) for pk in plan.deletes])
+    cur.executemany('UPDATE onya_assertion SET interp = ? WHERE assertion_pk = ?',
+                    [(i, pk) for pk, i in plan.interp_updates.items()])
+    real: dict[int, int] = {}  # provisional key -> assigned key
+    for r in plan.rows:  # a parent before its children
+        apk = _insert_assertion(cur, graph_pk, r.rec, r.origin_node, real.get(r.origin_assertion, r.origin_assertion),
+                                r.target_ident, r.ident_pk, r.interp)
+        real[r.key] = apk
+        _maybe_edge_hop(cur, apk, r.rec, r.edge_source, r.target_ident)
 
 
 # --- match()/match_across() nested-property predicate --------------------------------
@@ -1012,24 +1028,3 @@ def build_overlay(idents, nodes, node_types, assertions, *, is_single, key) -> t
             edge_obj.target = g.node(I(tid))
             edge_obj.target._stub = True  # undeclared here, as the parser leaves an undescribed target
     return g, conflicts
-
-
-def _put_anonymous(cur, graph_pk, rec, origin_node, origin_assertion, target_ident, edge_source):
-    '''Rule 2 + interp amendment: match anonymous rows by skeleton, decide via classify.'''
-    cur.execute(
-        'SELECT assertion_pk, interp FROM onya_assertion'
-        ' WHERE graph_pk = ? AND skeleton_hash = ? AND ident_pk IS NULL',
-        (graph_pk, rec.skeleton),
-    )
-    existing = [(r[0], r[1]) for r in cur.fetchall()]
-    action, pk, set_interp = classify_anonymous(existing, rec.interp)
-    if action == 'drop':
-        return None
-    if action == 'merge':
-        if set_interp is not None:
-            cur.execute('UPDATE onya_assertion SET interp = ? WHERE assertion_pk = ?',
-                        (set_interp, pk))
-        return pk
-    apk = _insert_assertion(cur, graph_pk, rec, origin_node, origin_assertion, target_ident, None)
-    _maybe_edge_hop(cur, apk, rec, edge_source, target_ident)
-    return apk

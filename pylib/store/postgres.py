@@ -33,7 +33,8 @@ from onya.query import DEFAULT_MIN_SCORE, SearchHit, normalize as query_normaliz
 from onya.store import _relational as rel
 from onya.store.base import combined_version, refuse_transient
 from onya.store._relational import (
-    POSTGRES, SCHEMA_VERSION, SKELETON_HASH_VERSION, ddl_statements, iter_records, skeleton_hash,
+    MIGRATIONS, POSTGRES, SCHEMA_VERSION, SKELETON_HASH_VERSION, UPGRADE_HINT, ddl_statements, iter_records,
+    skeleton_hash,
 )
 from onya.store.exceptions import StoreError, UnknownSchemaVersion
 
@@ -427,11 +428,21 @@ async def _ensure_schema(conn) -> None:
         err = await _try_ddl(conn, *ddl_statements(POSTGRES))
         if err is not None:
             if _is_privilege_error(err):
+                await _refuse_older_version(conn, err)
                 raise StoreError(
                     f'The onya store schema is incomplete (missing: {", ".join(missing)}) and the '
                     f'connecting role may not create it ({err}). {_SQL_EXAMPLE_HINT}'
                 ) from err
             raise err
+    version = await conn.fetchval("SELECT value FROM onya_meta WHERE key = 'schema_version'")
+    while version in MIGRATIONS:
+        err = await _try_ddl(conn, *MIGRATIONS[version])
+        if err is not None:
+            if _is_privilege_error(err):
+                raise UnknownSchemaVersion(found=version, expected=SCHEMA_VERSION, hint=UPGRADE_HINT) from err
+            raise err
+        version = str(int(version) + 1)
+        await conn.execute("UPDATE onya_meta SET value = $1 WHERE key = 'schema_version'", version)
     for key, expected in (('schema_version', SCHEMA_VERSION),
                           ('skeleton_hash_version', SKELETON_HASH_VERSION)):
         val = await conn.fetchval('SELECT value FROM onya_meta WHERE key = $1', key)
@@ -441,8 +452,18 @@ async def _ensure_schema(conn) -> None:
             raise UnknownSchemaVersion(found=val, expected=expected)
 
 
+async def _refuse_older_version(conn, cause: Exception | None = None) -> None:
+    '''Raise `UnknownSchemaVersion`, saying how to upgrade, if an older onya made this store.'''
+    if await _missing_relations(conn, ['onya_meta']):
+        return
+    found = await conn.fetchval("SELECT value FROM onya_meta WHERE key = 'schema_version'")
+    if found in MIGRATIONS:
+        raise UnknownSchemaVersion(found=found, expected=SCHEMA_VERSION, hint=UPGRADE_HINT) from cause
+
+
 async def _check_schema(conn) -> None:
     '''`_ensure_schema` without the DDL: every core table must exist and carry the version this build speaks.'''
+    await _refuse_older_version(conn)
     missing = await _missing_relations(conn, _core_objects())
     if missing:
         raise StoreError(f'The onya store schema is incomplete (missing: {", ".join(missing)}), and from_pool('
@@ -751,18 +772,20 @@ async def _write_assertions(conn, gpk: int, recs_by_node: list, node_pk: dict, n
     '''
     recs = [r for _, rs in recs_by_node for r in rs]
     anon: dict = {}
-    for r in await conn.fetch('SELECT assertion_pk, skeleton_hash, interp FROM onya_assertion WHERE graph_pk = $1'
-                              ' AND ident_pk IS NULL AND skeleton_hash = ANY($2::bytea[])',
+    for r in await conn.fetch('SELECT assertion_pk, origin_assertion, skeleton_hash, interp FROM onya_assertion'
+                              ' WHERE graph_pk = $1 AND ident_pk IS NULL AND skeleton_hash = ANY($2::bytea[])',
                               gpk, list({r.skeleton for r in recs if r.explicit_id is None})):
-        anon.setdefault(bytes(r['skeleton_hash']), []).append((r['assertion_pk'], r['interp']))
+        anon.setdefault((r['origin_assertion'], bytes(r['skeleton_hash'])), []).append((r['assertion_pk'], r['interp']))
     named = {r['ident_pk']: (r['assertion_pk'], bytes(r['skeleton_hash']), r['interp']) for r in await conn.fetch(
         'SELECT ident_pk, assertion_pk, skeleton_hash, interp FROM onya_assertion'
         ' WHERE graph_pk = $1 AND ident_pk = ANY($2::bigint[])',
         gpk, [ident[r.explicit_id] for r in recs if r.explicit_id is not None])}
     plan = rel.plan_assertions(recs_by_node, node_pk, node_ident, ident, anon, named)
 
-    # Updates first: a new row may share a skeleton with a stored row whose adopted interp is what keeps the two
-    # apart in the unique (graph, skeleton, interp) index, as it was when they were written one at a time.
+    if plan.deletes:  # contract-free rows two contracts displace; their children go with them (ON DELETE CASCADE)
+        await conn.execute('DELETE FROM onya_assertion WHERE assertion_pk = ANY($1::bigint[])', plan.deletes)
+    # Updates before inserts: a new row may share a skeleton with a stored row whose adopted interp is what keeps the
+    # two apart in the unique (parent, skeleton, interp) index, as it was when they were written one at a time.
     if plan.interp_updates:
         await conn.execute('UPDATE onya_assertion a SET interp = u.interp FROM unnest($1::bigint[], $2::text[])'
                            ' AS u(pk, interp) WHERE a.assertion_pk = u.pk',
@@ -770,7 +793,7 @@ async def _write_assertions(conn, gpk: int, recs_by_node: list, node_pk: dict, n
     # One INSERT per nesting level, parents first: a level's rows need their parents' real keys, and the keys the
     # identity column assigns then ascend from parent to child, as the readers' ORDER BY assertion_pk expects. Each key
     # comes back matched to its row by what is unique per graph: an identified row's ident_pk, an anonymous row's
-    # (skeleton, interp) (the partial unique index). So no privilege on the sequence is needed.
+    # (parent, skeleton, interp) (the partial unique index). So no privilege on the sequence is needed.
     real: dict[int, int] = {}  # provisional key -> assigned key
     depth: dict[int, int] = {}
     levels: dict[int, list] = {}
@@ -784,13 +807,15 @@ async def _write_assertions(conn, gpk: int, recs_by_node: list, node_pk: dict, n
             'INSERT INTO onya_assertion (graph_pk, kind, origin_node, origin_assertion, label, target_ident, value,'
             ' ident_pk, interp, skeleton_hash)'
             ' SELECT $1, * FROM unnest($2::text[], $3::bigint[], $4::bigint[], $5::text[], $6::bigint[], $7::text[],'
-            ' $8::bigint[], $9::text[], $10::bytea[]) RETURNING assertion_pk, ident_pk, skeleton_hash, interp',
+            ' $8::bigint[], $9::text[], $10::bytea[])'
+            ' RETURNING assertion_pk, ident_pk, origin_assertion, skeleton_hash, interp',
             gpk, [r.rec.kind for r in level], [r.origin_node for r in level], origin, [r.rec.label for r in level],
             [r.target_ident for r in level], [r.rec.value for r in level], [r.ident_pk for r in level],
             [r.interp for r in level], [r.rec.skeleton for r in level])
-        by_row = {x['ident_pk'] or (bytes(x['skeleton_hash']), x['interp']): x['assertion_pk'] for x in returned}
-        for r in level:
-            real[r.key] = by_row[r.ident_pk or (r.rec.skeleton, r.interp)]
+        by_row = {x['ident_pk'] or (x['origin_assertion'], bytes(x['skeleton_hash']), x['interp']): x['assertion_pk']
+                  for x in returned}
+        for r, parent in zip(level, origin):
+            real[r.key] = by_row[r.ident_pk or (parent, r.rec.skeleton, r.interp)]
     hops = [r for r in plan.rows if r.rec.kind == 'E' and r.edge_source is not None]
     if hops:
         await conn.execute('INSERT INTO onya_edge_hop (assertion_pk, source_ident, target_ident, label)'

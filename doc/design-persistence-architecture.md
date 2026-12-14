@@ -608,9 +608,9 @@ CREATE TABLE onya_assertion (
 CREATE INDEX ON onya_assertion (graph_pk, origin_node, label);
 CREATE INDEX ON onya_assertion (graph_pk, origin_assertion, label);
 CREATE INDEX ON onya_assertion (graph_pk, target_ident);   -- reverse traversal
-CREATE UNIQUE INDEX onya_assertion_skeleton
-    ON onya_assertion (graph_pk, skeleton_hash, COALESCE(interp, ''))
-    WHERE ident_pk IS NULL;   -- anonymous rows only; see below
+CREATE UNIQUE INDEX onya_assertion_anon
+    ON onya_assertion (graph_pk, COALESCE(origin_assertion, 0), skeleton_hash, COALESCE(interp, ''))
+    WHERE ident_pk IS NULL;   -- anonymous rows only, per parent row; see below
 ```
 
 The skeleton uniqueness index is **partial** — scoped to anonymous rows
@@ -619,6 +619,16 @@ anonymous one of the same skeleton *and* interp, so an unpartitioned unique
 index would wrongly collide the two. Uniqueness is a concurrency backstop for
 anonymous merge only; identified assertions are policed by their own
 `ident_pk UNIQUE`. (Both PostgreSQL and SQLite support partial indexes.)
+
+It is also **per parent row**. A nested assertion's skeleton includes its
+parent's skeleton but not the parent's interp, so `note: x` under
+`age: 28 @as number` and under `age: 28 @as text` have one skeleton. Schema
+version 1 indexed `(graph_pk, skeleton_hash, interp)` and the write path
+matched anonymous rows graph-wide, so the second `note` merged into the first
+and the `text` row lost it. Version 2 (onya 0.7.4, #101) adds the parent, and
+the write path matches an anonymous row only among its parent row's children.
+Opening a version-1 store replaces the index (`MIGRATIONS` in
+`onya.store._relational`), which needs a role that may change the schema.
 
 Nested assertions are the self-reference `origin_assertion` — the
 model's natural recursion, kept as adjacency rather than flattened,
@@ -697,11 +707,13 @@ NULL row), the case analysis for an incoming anonymous assertion, within one
 transaction, is:
 
 ```
-rows := SELECT ... WHERE graph_pk = $g AND skeleton_hash = $h FOR UPDATE
-        (excluding identified rows — Rule 3)
+rows := the anonymous rows (Rule 3) with skeleton $h under the same parent row
+        (or, for a node's own assertions, with no parent row)
 
 incoming interp is X (non-NULL):
     a row has interp X                        → merge; recurse into children
+    else a row has interp NULL and this write
+         brings another contract for it       → DELETE that row (and its subtree); INSERT new row
     else a row has interp NULL                → UPDATE that row SET interp = X   (one-sided adopts)
     else                                      → INSERT new row                   (conflicting stays distinct)
 
@@ -716,9 +728,9 @@ Each decision sees the ones made before it in the same write, so the order
 matters: the write path takes an assertion's contracts (ordered by interp)
 before its contract-free duplicates, a nesting level at a time, which makes the
 result order-independent and idempotent, matching the batch group logic in the
-model (#101). One case still differs from the model: a *stored* contract-free
-row meeting two new contracts in one write adopts the first (children and all)
-where the model drops it. (An earlier draft of this section treated "incoming interp NULL and a row
+model (#101). A stored contract-free row that one write brings two contracts
+for is deleted, as the model drops it. Brought one write at a time, the first
+contract adopts it, children and all, again as the model does. (An earlier draft of this section treated "incoming interp NULL and a row
 exists" as an unconditional merge; that predated the NULL-adopts ruling and is
 superseded above — "merge semantics are the write semantics.")
 
