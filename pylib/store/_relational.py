@@ -271,6 +271,103 @@ def classify_anonymous(existing: list[tuple[int, str | None]], incoming_interp: 
     return ('insert', None, None)
 
 
+
+# --- whole-graph write plan (pure; PostgreSQL runs it in a fixed number of round trips) --------------------
+
+@dataclass
+class PlannedRow:
+    '''An assertion row to insert. ``key`` < 0 until the executor swaps in a real primary key.'''
+    key: int
+    rec: ARecord
+    origin_node: int | None
+    origin_assertion: int | None  # a real key, or another planned row's provisional key
+    target_ident: int | None
+    ident_pk: int | None
+    edge_source: int | None       # source ident for the ``onya_edge_hop`` row (node-level edges only)
+    interp: str | None
+
+
+@dataclass
+class WritePlan:
+    rows: list[PlannedRow]             # in pre-order: a parent before its children, so keys can ascend
+    interp_updates: dict[int, str]     # existing assertion_pk -> the interp it adopts
+
+
+def plan_assertions(recs_by_node, node_pk: dict, node_ident: dict, ident: dict,
+                    anon: dict, named: dict) -> WritePlan:
+    '''
+    Every row the write-path merge would insert or update, decided in memory: the same decisions, in the same
+    order, as writing one assertion at a time (``write_graph``), each seeing the ones before it.
+
+    recs_by_node -- ``[(node id, iter_records(node)), ...]``
+    node_pk / node_ident -- node id -> its ``node_pk`` / ``ident_pk``
+    ident -- id -> ``ident_pk``, for every edge target and explicit assertion id in the records
+    anon -- skeleton -> ``[(assertion_pk, interp), ...]``: the stored anonymous rows with those skeletons
+    named -- ``ident_pk`` -> ``(assertion_pk, skeleton, interp)``: the stored identified rows with those ids
+
+    ``anon`` and ``named`` are updated as the plan goes. Raises ``GraphMergeError`` on a Rule 1 violation.
+    '''
+    plan = WritePlan([], {})
+    planned: dict[int, PlannedRow] = {}  # provisional key -> its row, so a later adoption can set its interp
+
+    def adopt(pk: int, interp: str) -> None:
+        if pk < 0:
+            planned[pk].interp = interp
+        else:
+            plan.interp_updates[pk] = interp
+
+    def insert(rec, origin_node, origin_assertion, target_ident, ident_pk, edge_source) -> int:
+        row = PlannedRow(-1 - len(plan.rows), rec, origin_node, origin_assertion, target_ident, ident_pk,
+                         edge_source, rec.interp)
+        plan.rows.append(row)
+        planned[row.key] = row
+        return row.key
+
+    for nid, recs in recs_by_node:
+        pk_by_obj: dict[int, int] = {}
+        for rec in recs:
+            if rec.parent is None:
+                origin_node, origin_assertion, edge_source = node_pk[nid], None, node_ident[nid]
+            else:
+                origin_assertion = pk_by_obj.get(id(rec.parent))
+                if origin_assertion is None:  # parent was dropped (NULL-adopts) -- skip its subtree
+                    continue
+                origin_node, edge_source = None, None  # nested edges are reified-graph structure, not base hops
+            target_ident = ident[rec.target_id] if rec.kind == 'E' else None
+
+            if rec.explicit_id is not None:  # Rule 1: matches on its ident; skeleton and interp must agree
+                aipk = ident[rec.explicit_id]
+                found = named.get(aipk)
+                if found is None:
+                    apk = insert(rec, origin_node, origin_assertion, target_ident, aipk, edge_source)
+                    named[aipk] = (apk, rec.skeleton, rec.interp)
+                else:
+                    apk, sk_db, interp_db = found
+                    if sk_db != rec.skeleton:
+                        raise GraphMergeError(
+                            f'Assertion id {rec.explicit_id!r} has a stored skeleton differing from the '
+                            f'incoming one (Rule 1: same id implies same skeleton).')
+                    if interp_db is not None and rec.interp is not None and interp_db != rec.interp:
+                        raise GraphMergeError(
+                            f'Assertion id {rec.explicit_id!r} carries a differing interpretation: '
+                            f'{interp_db!r} vs {rec.interp!r}.')
+                    if interp_db is None and rec.interp is not None:
+                        adopt(apk, rec.interp)
+                        named[aipk] = (apk, sk_db, rec.interp)
+            else:
+                existing = anon.setdefault(rec.skeleton, [])
+                action, apk, set_interp = classify_anonymous(existing, rec.interp)
+                if action == 'drop':
+                    continue
+                if action == 'insert':
+                    apk = insert(rec, origin_node, origin_assertion, target_ident, None, edge_source)
+                    existing.append((apk, rec.interp))
+                elif set_interp is not None:
+                    adopt(apk, set_interp)
+                    existing[:] = [(pk, set_interp if pk == apk else i) for pk, i in existing]
+            pk_by_obj[id(rec.obj)] = apk
+    return plan
+
 # --- schema lifecycle ---------------------------------------------------------------
 
 def ensure_schema(cur, dialect: Dialect) -> None:

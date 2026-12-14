@@ -169,19 +169,9 @@ class assertions_mixin:
     def _resolve(self, label: I | str) -> I | str:
         if isinstance(label, I):
             return label
-        g = self._owning_graph()
-        try:
-            return resolve_label(label, g.prefixes if g is not None else None)
-        except UnknownPrefixError as e:
-            root = self._root_node()
-            if g is None and root is not None and root._graph_ref is not None:
-                # Held only weakly: the node outlived the graph it came from (e.g.
-                # `read(doc).graph[nid]` with the graph itself never kept), taking its prefixes.
-                raise UnknownPrefixError(
-                    f'{e}. (This node\'s graph is no longer alive — keep a reference to the '
-                    'graph to resolve CURIEs through its prefixes.)'
-                ) from None
-            raise
+        # The root node holds its graph's prefix map itself, so labels still resolve once nothing holds the graph
+        root = self._root_node()
+        return resolve_label(label, root._prefixes if root is not None else None)
 
     def add_property(self, label: I | str, value: str, interp: I | str | None = None):
         p = property_(self, label, value)
@@ -317,7 +307,7 @@ class node(assertions_mixin):
     (edges and properties). Both edges and properties are sets, not sequences,
     because pervasive ordering is not a core requirement of the model.
     '''
-    __slots__ = ['id', 'types', 'properties', 'edges', '_graph_ref', '_stub']
+    __slots__ = ['id', 'types', 'properties', 'edges', '_graph_ref', '_prefixes', '_stub']
 
     def __init__(self, id_: I | str, types: I | str | set[I | str] | None = None):
         self.id = id_
@@ -328,6 +318,10 @@ class node(assertions_mixin):
         # reverse-edge index on mutation; the model itself never depends on it. Weak, so a node
         # never keeps a graph alive (and no node <-> graph reference cycle forms).
         self._graph_ref: weakref.ref | None = None
+        # That graph's prefix map: the same dict object (graph.add_prefixes updates it in place), held strongly so
+        # bare names and CURIEs still resolve after the graph is gone, e.g. `g.subgraph(...)[nid].one('name')` (#100).
+        # The dict holds nothing back, so this keeps no graph alive either.
+        self._prefixes: dict[str, str] | None = None
         if isinstance(types, str):
             types = I(types)
         if isinstance(types, I):
@@ -353,6 +347,7 @@ class node(assertions_mixin):
     @_graph.setter
     def _graph(self, g: graph | None) -> None:
         self._graph_ref = weakref.ref(g) if g is not None else None
+        self._prefixes = g.prefixes if g is not None else None
 
     def traverse(self, label: I | str) -> Iterator[edge]:
         '''Find edges with a given label'''

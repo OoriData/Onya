@@ -103,9 +103,10 @@ def test_node_holds_graph_weakly():
     gc.collect()
     assert gref() is None             # the node did not keep its graph alive
     assert ada._graph is None
-    assert ada.any_prop_value('https://schema.org/name') == 'Ada Lovelace'  # full IRIs still fine
-    with pytest.raises(UnknownPrefixError, match='no longer alive'):
-        ada.any_prop_value('schema:name')
+    assert ada.any_prop_value('https://schema.org/name') == 'Ada Lovelace'
+    # ...but it kept the graph's prefix map, so CURIEs and bare names still resolve (#100)
+    assert ada.any_prop_value('schema:name') == 'Ada Lovelace'
+    assert ada.any_prop_value('name') == 'Ada Lovelace'
 
 
 def test_union_merges_prefixes_and_warns_on_clash():
@@ -131,3 +132,43 @@ def test_parse_into_existing_graph_folds_prefixes():
         literate.read(DOC, g)
     assert g.prefixes['ex'] == 'http://other.org/'
     assert g.prefixes['schema'] == 'https://schema.org'
+
+
+BUNMI_DOC = '''# @docheader
+* @document: http://e.o/doc
+* @nodebase: http://e.o/
+* @schema: https://schema.org/
+
+# ada [Person]
+* name: Ada
+* knows -> bunmi
+
+# bunmi [Person]
+* name: Bunmi
+'''
+
+
+@pytest.mark.parametrize('pick', [
+    lambda g: g.subgraph({'http://e.o/ada'})['http://e.o/bunmi'],
+    lambda g: g.copy()['http://e.o/bunmi'],
+], ids=['subgraph', 'copy'])
+def test_a_node_from_a_graph_nobody_holds_still_resolves_labels(pick):
+    '''#100: the chained form used to answer None for a bare name once the temporary graph was collected.'''
+    import gc
+    bunmi = pick(literate.read(BUNMI_DOC).graph)
+    gc.collect()
+    assert bunmi._graph is None
+    assert bunmi.one('name') == 'Bunmi'
+    assert bunmi.one('schema:name') == 'Bunmi'
+    assert bunmi.one('https://schema.org/name') == 'Bunmi'
+    assert bunmi.values('name') == ['Bunmi']
+
+
+def test_a_node_sees_prefixes_its_graph_gains_and_takes_the_map_of_a_graph_it_joins():
+    g = literate.read(BUNMI_DOC).graph
+    ada = g['http://e.o/ada']
+    g.add_prefixes({'ex': 'https://schema.org/'})
+    assert ada.one('ex:name') == 'Ada'       # same map object: a prefix added later is seen
+    other = graph(prefixes={'s': 'https://schema.org/'})
+    other.union(g)                            # union hands the node over
+    assert ada._graph is other and ada.one('s:name') == 'Ada'

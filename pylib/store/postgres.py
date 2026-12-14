@@ -27,14 +27,13 @@ import re
 
 from amara.iri import I
 
-from onya.graph import GraphMergeError, edge, graph, warn_prefix_clashes
+from onya.graph import edge, graph, warn_prefix_clashes
 from onya.util import namespace_for_curie
 from onya.query import DEFAULT_MIN_SCORE, SearchHit, normalize as query_normalize, rank, score_candidates
 from onya.store import _relational as rel
 from onya.store.base import combined_version, refuse_transient
 from onya.store._relational import (
-    POSTGRES, SCHEMA_VERSION, SKELETON_HASH_VERSION, classify_anonymous, ddl_statements,
-    iter_records, skeleton_hash,
+    POSTGRES, SCHEMA_VERSION, SKELETON_HASH_VERSION, ddl_statements, iter_records, skeleton_hash,
 )
 from onya.store.exceptions import StoreError, UnknownSchemaVersion
 
@@ -721,22 +720,6 @@ async def _get_or_create_graph(conn, name: str) -> int:
     return await conn.fetchval('INSERT INTO onya_graph (name) VALUES ($1) RETURNING graph_pk', name)
 
 
-async def _get_or_create_ident(conn, gpk: int, idv: str) -> int:
-    pk = await conn.fetchval('SELECT ident_pk FROM onya_ident WHERE graph_pk = $1 AND id = $2', gpk, idv)
-    if pk is not None:
-        return pk
-    return await conn.fetchval(
-        'INSERT INTO onya_ident (graph_pk, id) VALUES ($1, $2) RETURNING ident_pk', gpk, idv)
-
-
-async def _get_or_create_node(conn, ident_pk: int) -> int:
-    pk = await conn.fetchval('SELECT node_pk FROM onya_node WHERE ident_pk = $1', ident_pk)
-    if pk is not None:
-        return pk
-    return await conn.fetchval(
-        'INSERT INTO onya_node (ident_pk) VALUES ($1) RETURNING node_pk', ident_pk)
-
-
 async def _ensure_idents(conn, gpk: int, ids: list[str]) -> dict[str, int]:
     '''`{id: ident_pk}` for `ids`, making the missing ones: two round trips however many there are.'''
     found = {r['id']: r['ident_pk'] for r in await conn.fetch(
@@ -760,73 +743,79 @@ async def _ensure_nodes(conn, ident_pks: list[int]) -> dict[int, int]:
     return found
 
 
-async def _insert_assertion(conn, gpk, rec, origin_node, origin_assertion, target_ident, ident_pk) -> int:
-    apk = await conn.fetchval(
-        'INSERT INTO onya_assertion'
-        ' (graph_pk, kind, origin_node, origin_assertion, label, target_ident, value,'
-        '  ident_pk, interp, skeleton_hash)'
-        ' VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING assertion_pk',
-        gpk, rec.kind, origin_node, origin_assertion, rec.label, target_ident,
-        rec.value, ident_pk, rec.interp, rec.skeleton)
-    return apk
+async def _write_assertions(conn, gpk: int, recs_by_node: list, node_pk: dict, node_ident: dict, ident: dict) -> None:
+    '''
+    Write `recs_by_node` (``[(node id, iter_records(node)), ...]``) under graph `gpk` by the write-path merge, in a
+    fixed number of round trips: read the stored rows the records could merge with, decide every insert and update in
+    memory (``_relational.plan_assertions``, the same decisions as writing them one at a time), then write them.
+    '''
+    recs = [r for _, rs in recs_by_node for r in rs]
+    anon: dict = {}
+    for r in await conn.fetch('SELECT assertion_pk, skeleton_hash, interp FROM onya_assertion WHERE graph_pk = $1'
+                              ' AND ident_pk IS NULL AND skeleton_hash = ANY($2::bytea[])',
+                              gpk, list({r.skeleton for r in recs if r.explicit_id is None})):
+        anon.setdefault(bytes(r['skeleton_hash']), []).append((r['assertion_pk'], r['interp']))
+    named = {r['ident_pk']: (r['assertion_pk'], bytes(r['skeleton_hash']), r['interp']) for r in await conn.fetch(
+        'SELECT ident_pk, assertion_pk, skeleton_hash, interp FROM onya_assertion'
+        ' WHERE graph_pk = $1 AND ident_pk = ANY($2::bigint[])',
+        gpk, [ident[r.explicit_id] for r in recs if r.explicit_id is not None])}
+    plan = rel.plan_assertions(recs_by_node, node_pk, node_ident, ident, anon, named)
 
-
-async def _maybe_edge_hop(conn, apk, rec, source_ident, target_ident) -> None:
-    if rec.kind != 'E' or source_ident is None:
-        return
-    await conn.execute(
-        'INSERT INTO onya_edge_hop (assertion_pk, source_ident, target_ident, label)'
-        ' VALUES ($1,$2,$3,$4)', apk, source_ident, target_ident, rec.label)
+    # Updates first: a new row may share a skeleton with a stored row whose adopted interp is what keeps the two
+    # apart in the unique (graph, skeleton, interp) index, as it was when they were written one at a time.
+    if plan.interp_updates:
+        await conn.execute('UPDATE onya_assertion a SET interp = u.interp FROM unnest($1::bigint[], $2::text[])'
+                           ' AS u(pk, interp) WHERE a.assertion_pk = u.pk',
+                           list(plan.interp_updates), list(plan.interp_updates.values()))
+    # One INSERT per nesting level, parents first: a level's rows need their parents' real keys, and the keys the
+    # identity column assigns then ascend from parent to child, as the readers' ORDER BY assertion_pk expects. Each key
+    # comes back matched to its row by what is unique per graph: an identified row's ident_pk, an anonymous row's
+    # (skeleton, interp) (the partial unique index). So no privilege on the sequence is needed.
+    real: dict[int, int] = {}  # provisional key -> assigned key
+    depth: dict[int, int] = {}
+    levels: dict[int, list] = {}
+    for r in plan.rows:  # pre-order: a parent is seen before its children
+        parent = r.origin_assertion
+        depth[r.key] = depth[parent] + 1 if parent is not None and parent < 0 else 0  # a planned parent
+        levels.setdefault(depth[r.key], []).append(r)
+    for level in levels.values():
+        origin = [real.get(r.origin_assertion, r.origin_assertion) for r in level]
+        returned = await conn.fetch(
+            'INSERT INTO onya_assertion (graph_pk, kind, origin_node, origin_assertion, label, target_ident, value,'
+            ' ident_pk, interp, skeleton_hash)'
+            ' SELECT $1, * FROM unnest($2::text[], $3::bigint[], $4::bigint[], $5::text[], $6::bigint[], $7::text[],'
+            ' $8::bigint[], $9::text[], $10::bytea[]) RETURNING assertion_pk, ident_pk, skeleton_hash, interp',
+            gpk, [r.rec.kind for r in level], [r.origin_node for r in level], origin, [r.rec.label for r in level],
+            [r.target_ident for r in level], [r.rec.value for r in level], [r.ident_pk for r in level],
+            [r.interp for r in level], [r.rec.skeleton for r in level])
+        by_row = {x['ident_pk'] or (bytes(x['skeleton_hash']), x['interp']): x['assertion_pk'] for x in returned}
+        for r in level:
+            real[r.key] = by_row[r.ident_pk or (r.rec.skeleton, r.interp)]
+    hops = [r for r in plan.rows if r.rec.kind == 'E' and r.edge_source is not None]
+    if hops:
+        await conn.execute('INSERT INTO onya_edge_hop (assertion_pk, source_ident, target_ident, label)'
+                           ' SELECT * FROM unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::text[])',
+                           [real[r.key] for r in hops], [r.edge_source for r in hops],
+                           [r.target_ident for r in hops], [r.rec.label for r in hops])
 
 
 async def _write_graph(conn, name: str, g, *, merge: bool) -> list:
     if not merge:
         await conn.execute('DELETE FROM onya_graph WHERE name = $1', name)
     gpk = await _get_or_create_graph(conn, name)
-
-    ident_cache: dict[str, int] = {}
-
-    async def ensure_ident(idv: str) -> int:
-        idv = str(idv)
-        pk = ident_cache.get(idv)
-        if pk is None:
-            pk = await _get_or_create_ident(conn, gpk, idv)
-            ident_cache[idv] = pk
-        return pk
-
-    # Every node's ident, node row and types in a handful of round trips, not several per node
-    ident_cache.update(await _ensure_idents(conn, gpk, [str(nid) for nid in g.nodes]))
-    node_ident: dict[str, int] = {str(nid): ident_cache[str(nid)] for nid in g.nodes}
+    recs_by_node = [(str(nid), iter_records(n)) for nid, n in g.nodes.items()]
+    # Every id the write needs (nodes, edge targets, assertion ids), every node row and every type: a few round trips
+    ident = await _ensure_idents(conn, gpk, [nid for nid, _ in recs_by_node] + [
+        i for _, rs in recs_by_node for r in rs for i in (r.target_id, r.explicit_id) if i is not None])
+    node_ident = {nid: ident[nid] for nid, _ in recs_by_node}
     npk_by_ipk = await _ensure_nodes(conn, list(node_ident.values()))
-    node_pk_by_id: dict[str, int] = {nid: npk_by_ipk[ipk] for nid, ipk in node_ident.items()}
-    typed = [(node_pk_by_id[str(nid)], str(t)) for nid, n in g.nodes.items() for t in sorted(n.types, key=str)]
+    node_pk = {nid: npk_by_ipk[ipk] for nid, ipk in node_ident.items()}
+    typed = [(node_pk[str(nid)], str(t)) for nid, n in g.nodes.items() for t in sorted(n.types, key=str)]
     if typed:
         await conn.execute('INSERT INTO onya_node_type (node_pk, type_iri)'
                            ' SELECT * FROM unnest($1::bigint[], $2::text[]) ON CONFLICT DO NOTHING',
                            [pk for pk, _ in typed], [t for _, t in typed])
-
-    for nid, n in g.nodes.items():
-        src_ident = node_ident[str(nid)]
-        pk_by_obj: dict[int, int] = {}
-        for rec in iter_records(n):
-            if rec.parent is None:
-                origin_node, origin_assertion, edge_source = node_pk_by_id[str(nid)], None, src_ident
-            else:
-                parent_pk = pk_by_obj.get(id(rec.parent))
-                if parent_pk is None:
-                    continue
-                origin_node, origin_assertion, edge_source = None, parent_pk, None
-            target_ident = await ensure_ident(rec.target_id) if rec.kind == 'E' else None
-
-            if rec.explicit_id is not None:
-                apk = await _put_identified(conn, gpk, rec, origin_node, origin_assertion,
-                                            target_ident, ensure_ident, edge_source)
-            else:
-                apk = await _put_anonymous(conn, gpk, rec, origin_node, origin_assertion,
-                                           target_ident, edge_source)
-            if apk is not None:
-                pk_by_obj[id(rec.obj)] = apk
-
+    await _write_assertions(conn, gpk, recs_by_node, node_pk, node_ident, ident)
     await conn.execute(rel.bump_rev_sql('$1'), name)
     return await _write_prefixes(conn, gpk, getattr(g, 'prefixes', None))
 
@@ -851,68 +840,16 @@ async def _write_prefixes(conn, gpk: int, prefixes: dict | None) -> list:
             if namespace_for_curie(stored[k]) != namespace_for_curie(v)]
 
 
-async def _put_identified(conn, gpk, rec, origin_node, origin_assertion, target_ident,
-                          ensure_ident, edge_source):
-    aipk = await ensure_ident(rec.explicit_id)
-    row = await conn.fetchrow(
-        'SELECT assertion_pk, skeleton_hash, interp FROM onya_assertion'
-        ' WHERE graph_pk = $1 AND ident_pk = $2', gpk, aipk)
-    if row is not None:
-        apk, sk_db, interp_db = row['assertion_pk'], bytes(row['skeleton_hash']), row['interp']
-        if sk_db != rec.skeleton:
-            raise GraphMergeError(
-                f'Assertion id {rec.explicit_id!r} has a stored skeleton differing from the '
-                f'incoming one (Rule 1: same id implies same skeleton).')
-        if interp_db is not None and rec.interp is not None and interp_db != rec.interp:
-            raise GraphMergeError(
-                f'Assertion id {rec.explicit_id!r} carries a differing interpretation: '
-                f'{interp_db!r} vs {rec.interp!r}.')
-        if interp_db is None and rec.interp is not None:
-            await conn.execute('UPDATE onya_assertion SET interp = $1 WHERE assertion_pk = $2',
-                               rec.interp, apk)
-        return apk
-    apk = await _insert_assertion(conn, gpk, rec, origin_node, origin_assertion, target_ident, aipk)
-    await _maybe_edge_hop(conn, apk, rec, edge_source, target_ident)
-    return apk
-
-
-async def _put_anonymous(conn, gpk, rec, origin_node, origin_assertion, target_ident, edge_source):
-    rows = await conn.fetch(
-        'SELECT assertion_pk, interp FROM onya_assertion'
-        ' WHERE graph_pk = $1 AND skeleton_hash = $2 AND ident_pk IS NULL', gpk, rec.skeleton)
-    existing = [(r['assertion_pk'], r['interp']) for r in rows]
-    action, pk, set_interp = classify_anonymous(existing, rec.interp)
-    if action == 'drop':
-        return None
-    if action == 'merge':
-        if set_interp is not None:
-            await conn.execute('UPDATE onya_assertion SET interp = $1 WHERE assertion_pk = $2',
-                               set_interp, pk)
-        return pk
-    apk = await _insert_assertion(conn, gpk, rec, origin_node, origin_assertion, target_ident, None)
-    await _maybe_edge_hop(conn, apk, rec, edge_source, target_ident)
-    return apk
-
-
 async def _add_one(conn, name, origin, label, payload, *, kind, interp, id_):
     from onya.store._relational import ARecord
     gpk = await _get_or_create_graph(conn, name)
-    o_ipk = await _get_or_create_ident(conn, gpk, origin)
-    o_npk = await _get_or_create_node(conn, o_ipk)
-    sk = skeleton_hash(kind, origin, label, payload)
-    target_ident = await _get_or_create_ident(conn, gpk, payload) if kind == 'E' else None
+    ident = await _ensure_idents(conn, gpk, [origin] + ([payload] if kind == 'E' else []) + ([id_] if id_ else []))
+    npk = (await _ensure_nodes(conn, [ident[origin]]))[ident[origin]]
     rec = ARecord(obj=object(), parent=None, kind=kind, label=label,
                   target_id=payload if kind == 'E' else None,
                   value=None if kind == 'E' else payload, interp=interp,
-                  explicit_id=id_, skeleton=sk)
-
-    async def ensure_ident(idv):
-        return await _get_or_create_ident(conn, gpk, str(idv))
-
-    if id_ is not None:
-        await _put_identified(conn, gpk, rec, o_npk, None, target_ident, ensure_ident, o_ipk)
-    else:
-        await _put_anonymous(conn, gpk, rec, o_npk, None, target_ident, o_ipk)
+                  explicit_id=id_, skeleton=skeleton_hash(kind, origin, label, payload))
+    await _write_assertions(conn, gpk, [(origin, [rec])], {origin: npk}, {origin: ident[origin]}, ident)
 
 
 # --- build a graph from rows (async mirror of sqlite._build_graph) ------------------

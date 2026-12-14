@@ -724,8 +724,13 @@ COALESCE(interp, '')) WHERE ident_pk IS NULL` is the concurrency backstop for
 anonymous merge under serialization anomalies, not the mechanism.
 
 Batch shape: the driver loads graphs in topological order (nodes, then
-assertions by nesting depth), using `executemany`/`COPY` per stratum;
-per-row round trips only where the merge case analysis demands it. On
+assertions by nesting depth). `PostgresStore` reads the stored rows the
+incoming skeletons and assertion ids could merge with in two queries, runs
+the case analysis above in memory (`_relational.plan_assertions`, in the
+same order as one-at-a-time writing), then writes one `INSERT ... SELECT
+FROM unnest(...) RETURNING` per nesting depth, so a child gets its parent's
+key and parents' keys stay below their children's. SQLite still writes one
+assertion at a time, in process. On
 PG 19, `INSERT ... ON CONFLICT DO SELECT` (new in 19) collapses the
 get-or-create round trip for the common no-interp case; the driver uses
 it when available, with the portable path as fallback.
