@@ -12,6 +12,10 @@ For interim changes not yet earmarked for a particular release, can use this hea
 
 - **`onya.graph.walk_assertions(container, *, order='pre', with_parent=False)`: every assertion nested under a node or an assertion, at any depth** (#98). Depth first, properties before edges at each level; `order='post'` gives each assertion after its nested ones, and `with_parent=True` gives `(parent, assertion)` pairs. It doesn't recurse, so depth is unbounded, and a caller may remove what it's given as it goes. Also `is_edge(a)` and `assertion_value(a)` (an edge's target id or a property's value). Onya's own walkers (`select(deep=True)`, `digest`, `shape`, `interp`, `ordering`, `terms`, `subgraph` and `copy`, and the stores' `where=` matching) now use these, with no change in what they return. The walks that rewrite each level as they go (`merge`, `redact`, the digest's exclusions, the Literate writer, the stores' write path) keep their own loops.
 
+### Changed
+
+- **`onya.circum` is a package** (#99). The 1,700-line module is split along its sections: `projection`, `sql` (DDL), `extract` (rows), `backends`, `load` (`materialize`, `last_run`), `sidecar` (`augment`, `strip`, `emit` and the resolver types) and `tables` (`table_resolvers`, `table_writers`). `from onya.circum import ...` works as before for every public name; the submodules are layout, not API. No change in behavior.
+
 ## [0.7.4] 2026-12-15: New `demo/query_basic`. Docheader `@partial` marks the nodes a document doesn't describe in full, so an extracted subgraph's edge nodes survive `write` and `read`. **SQLite and PostgreSQL stores move to schema version 2 when first opened; see "Upgrading a store" if a data-only role opens yours.**
 
 ### Added
