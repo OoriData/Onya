@@ -22,7 +22,7 @@ import sqlite3
 
 from amara.iri import I
 
-from onya.graph import edge, graph, warn_prefix_clashes
+from onya.graph import assertion_value, graph, warn_prefix_clashes
 from onya.query import DEFAULT_MIN_SCORE, normalize as query_normalize, rank, score_candidates
 from onya.store import _relational as rel
 from onya.store.base import combined_version, refuse_transient
@@ -517,7 +517,7 @@ def _match_across_blocking(conn, gpks: list[int], origin: str | None, label: str
                       label=I(label) if label is not None else None):
         if not rel.where_matches_object(a, where):
             continue
-        target = a.target.id if isinstance(a, edge) else a.value
+        target = assertion_value(a)
         annotations = {p.label: p.value for p in a.properties}
         out.append((a.origin.id, a.label, target, annotations))
     return out

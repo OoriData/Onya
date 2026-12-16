@@ -23,7 +23,7 @@ policy-driven fixup.
 
 from collections.abc import Callable
 
-from onya.graph import _preorder
+from onya.graph import is_edge, walk_assertions
 from onya.interp import _INTEGER_RE
 from onya.terms import ONYA_ORDERING
 
@@ -65,12 +65,12 @@ def stamp_of(a) -> int | None:
 
 def _claim(a) -> str:
     '''Short description of an occurrence, for messages.'''
-    return f'-> {a.target.id}' if hasattr(a, 'target') else repr(a.value)
+    return f'-> {a.target.id}' if is_edge(a) else repr(a.value)
 
 
 def _identity(a):
     '''What makes two occurrences the same claim: the value, or the target.'''
-    return ('e', str(a.target.id)) if hasattr(a, 'target') else ('p', a.value)
+    return ('e', str(a.target.id)) if is_edge(a) else ('p', a.value)
 
 
 def ordered(origin, label, found) -> list:
@@ -124,7 +124,7 @@ def resolve(g, policy: str | Callable = 'first') -> int:
         raise ValueError(f"policy must be 'first', 'last' or a callable, got {policy!r}")
     fixed = 0
     for n in list(g.nodes.values()):
-        for a in list(_preorder(n)):
+        for a in list(walk_assertions(n)):
             found = stamps(a)
             nums = {stamp_int(p.value) for p in found}
             if len(nums) < 2 or None in nums:

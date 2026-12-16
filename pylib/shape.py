@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 
 from amara.iri import I
 
-from onya.graph import _preorder
+from onya.graph import assertion_value, is_edge, walk_assertions
 from onya.interp import DEFAULT, InterpretationRegistry, validate as validate_interps
 from onya.locations import describe
 from onya.ordering import OrderingError, ordered, stamps
@@ -174,7 +174,7 @@ def _listed(n, term, problem=None) -> tuple:
     found = [*n.getprop(term), *(e for e in n.getedge(term) if hasattr(e.target, 'types'))]
 
     def item(a):
-        return str(a.target.id) if hasattr(a, 'target') else a.value
+        return str(a.target.id) if is_edge(a) else a.value
 
     if len(found) > 1 and any(stamps(a) for a in found):
         try:
@@ -271,7 +271,7 @@ def _deprecation_detail(what: str, shape) -> str:
 
 def _count(found) -> int:
     '''Distinct claims: identical values (or targets) are one claim, as they would be after a merge.'''
-    return len({(('e', str(a.target.id)) if hasattr(a, 'target') else ('p', a.value)) for a in found})
+    return len({(('e', str(a.target.id)) if is_edge(a) else ('p', a.value)) for a in found})
 
 
 def validate(g, shapes=None, *, registry: InterpretationRegistry = DEFAULT, dangling: bool = False,
@@ -511,7 +511,7 @@ def uses(g, shapes=None, *, where=None, examples: int = 3) -> Uses:
             for nested, a in _own_then_nested(n):
                 label = str(a.label)
                 if label in chosen:
-                    value = a.target.id if hasattr(a, 'target') else a.value
+                    value = assertion_value(a)
                     tally.note('nested' if nested else 'labels', label, str(n.id), (str(n.id), str(value)))
     return Uses(tally.table('labels', examples), tally.table('nested', examples))
 
@@ -550,7 +550,7 @@ def inventory(g, shapes=None, *, examples: int = 3) -> Inventory:
             label = str(a.label)
             used_labels.add(label)
             if not label.startswith(onya_ns) and label not in sh.properties and not (nested and label in nested_ok):
-                value = a.target.id if hasattr(a, 'target') else a.value
+                value = assertion_value(a)
                 note('nested' if nested else 'labels', label, str(n.id), (str(n.id), str(value)))
 
     table = lambda kind: tally.table(kind, examples)  # noqa: E731
@@ -625,30 +625,17 @@ async def _stored_neighborhood(store, names, roots, hops, overlay_cls):
 
 def _own_then_nested(n):
     '''`(nested, assertion)` for each assertion on node `n`, at any depth, depth first; False for `n`'s own.'''
-    for top in (*n.properties, *n.edges):
-        yield False, top
-        for a in _preorder(top):
-            yield True, a
+    return ((parent is not n, a) for parent, a in walk_assertions(n, with_parent=True))
 
 
 def _nested(container):
     '''`(parent, assertion)` for every assertion nested under a node's own assertions, at any depth, depth first.'''
-    for top in (*container.properties, *container.edges):
-        stack = [(top, iter((*top.properties, *top.edges)))]  # explicit, not recursion: depth is unbounded
-        while stack:
-            parent, kids = stack[-1]
-            a = next(kids, None)
-            if a is None:
-                stack.pop()
-                continue
-            yield parent, a
-            stack.append((a, iter((*a.properties, *a.edges))))
+    return ((parent, a) for parent, a in walk_assertions(container, with_parent=True) if parent is not container)
 
 
 def _check_value(sh, registry, p, n, a, add, *, nested: bool = False) -> None:
     '''Value-level checks of one assertion against its property's declaration; `nested` leaves out the `@as` default.'''
-    is_edge = hasattr(a, 'target')
-    if is_edge:
+    if is_edge(a):
         if p.interp is not None or p.one_of:
             add(p.severity, 'range', n, a.label, f'declared as a value, but this is an edge to {a.target.id}', a)
         elif p.range and hasattr(a.target, 'types') and not sh.closure(a.target.types) & p.range:

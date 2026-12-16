@@ -33,7 +33,7 @@ from decimal import Decimal
 from amara.iri import I
 
 from onya.digest import digest
-from onya.graph import graph
+from onya.graph import graph, is_edge
 from onya.interp import DEFAULT, InterpretationError
 from onya.locations import describe
 from onya.ordering import OrderingError, ordered
@@ -410,7 +410,7 @@ def _claims(n, label) -> list:
     '''The distinct claims `n` makes under `label`, a value or an edge each, sorted for determinism.'''
     seen = {}
     for a in (*n.getprop(label), *n.getedge(label)):
-        seen.setdefault(('e', str(a.target.id)) if hasattr(a, 'target') else ('p', a.value), a)
+        seen.setdefault(('e', str(a.target.id)) if is_edge(a) else ('p', a.value), a)
     return [seen[k] for k in sorted(seen)]
 
 
@@ -430,8 +430,8 @@ def rows(p: Projection, g, *, nodes=None, registry=DEFAULT) -> dict:
         problems.append(f'{n.id}: {_local(label)}: {why} {where}'.rstrip())
 
     def one(n, col, a):
-        if hasattr(a, 'target') != (col.kind == 'edge'):
-            why = 'is an edge, not a value' if hasattr(a, 'target') else 'is a value, not an edge'
+        if is_edge(a) != (col.kind == 'edge'):
+            why = 'is an edge, not a value' if is_edge(a) else 'is a value, not an edge'
             return bad(n, a, col.label, why)
         try:
             return _read(g, registry, col, a) if col.kind == 'value' else str(a.target.id)
@@ -1328,7 +1328,7 @@ def _nested_of(prop: CircumProperty, a) -> tuple | None:
             continue
         key = str(c.label)
         where = found[0] if key in quals else found[1] if key in attrs else None
-        if (where is None or key in found[0] or key in found[1] or hasattr(c, 'target') or c.id is not None
+        if (where is None or key in found[0] or key in found[1] or is_edge(c) or c.id is not None
                 or any(x.label != ONYA_SOURCE_REL for x in (*c.properties, *c.edges))):
             return None
         where[key] = c.value
@@ -1369,7 +1369,7 @@ async def emit(g, touched=None, *, registry: Registry, viewer=None, shapes=None,
                     report.review.append(f'{n.id}: {prop.label} has an id or nested assertions; unchanged')
                     continue
                 quals, attrs = nested
-                if hasattr(a, 'target'):
+                if is_edge(a):
                     t = a.target
                     props = {str(p.label): [] for p in getattr(t, 'properties', ())}
                     for p in getattr(t, 'properties', ()):
@@ -1395,7 +1395,7 @@ async def emit(g, touched=None, *, registry: Registry, viewer=None, shapes=None,
             raise CircumError(f'{prop.label} (sidecar {prop.sidecar.id}): writer failed: {e!r}') from e
     for prop, _, taken in plan:  # every writer succeeded: now the graph lets go
         for n, a in taken:
-            (n.remove_edge if hasattr(a, 'target') else n.remove_property)(a)
+            (n.remove_edge if is_edge(a) else n.remove_property)(a)
             report.moved.append((str(prop.sidecar.id), str(n.id), str(prop.label)))
     return report
 

@@ -263,7 +263,7 @@ def _write_assertions(container, out, indent: str, nodebase, prefixes, bracket_c
                       multiline: str = 'textref', ordered=frozenset()):
     '''Write `container`'s assertions at every depth, each followed by its own; `ordered` is the stanza's labels.'''
     # An explicit stack of (assertions still to write, their indent, stamps to elide), not recursion, so nesting
-    # depth is unbounded.
+    # depth is unbounded. Not walk_assertions: each level is sorted, and decides what its children leave out.
     items, skip = _child_order(container, ordered, ())
     stack = [(iter(items), indent, skip)]
     while stack:

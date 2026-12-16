@@ -42,7 +42,7 @@ from dataclasses import dataclass
 
 from amara.iri import I
 
-from onya.graph import GraphMergeError, _children, _preorder, edge, fold_prefixes, graph, node
+from onya.graph import GraphMergeError, _children, fold_prefixes, graph, is_edge, node, walk_assertions
 from onya.store.base import OverlayCandidate, ShadowedConflict
 from onya.terms import ONYA_INTERP, ONYA_METHOD_REL, ONYA_CONFIDENCE_REL
 
@@ -225,15 +225,16 @@ def iter_records(node) -> list[ARecord]:
     skeleton share a parent row, hence a level.
     '''
     records: list[ARecord] = []
-    # (assertion, its parent, the parent's origin key): a level at a time, not recursion, so depth is unbounded
+    # (assertion, its parent, the parent's origin key): a level at a time, not recursion, so depth is unbounded. Not
+    # walk_assertions, which is depth first: the merge needs each level whole, to order it.
     level = [(a, None, str(node.id)) for a in _children(node)]
     while level:
         below = []
         for a, parent, origin_key in sorted(level, key=lambda t: (t[0].interp is None, str(t[0].interp or ''))):
-            is_edge = isinstance(a, edge)
-            kind = 'E' if is_edge else 'P'
+            edge_ = is_edge(a)
+            kind = 'E' if edge_ else 'P'
             label = str(a.label)
-            if is_edge:
+            if edge_:
                 target_id = str(a.target.id)
                 value = None
                 payload = target_id
@@ -637,7 +638,7 @@ def where_matches_object(assertion_obj, where: tuple | None) -> bool:
     if where is None:
         return True
     label = str(where[0])
-    values = [a.value for a in _preorder(assertion_obj) if not isinstance(a, edge) and str(a.label) == label]
+    values = [a.value for a in walk_assertions(assertion_obj) if not is_edge(a) and str(a.label) == label]
     return where_matches_values(values, where)
 
 

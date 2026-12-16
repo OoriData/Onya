@@ -461,6 +461,18 @@ class edge(assertion):
         return ('edge', self.label, target_key)
 
 
+def is_edge(a: assertion) -> bool:
+    '''True for an edge, False for a property.'''
+    return isinstance(a, edge)
+
+
+def assertion_value(a: assertion):
+    '''What `a` points at or says: an edge's target id (None while it has no target), or a property's value.'''
+    if isinstance(a, edge):
+        return a.target.id if a.target is not None else None
+    return a.value
+
+
 def _absorb(keeper: assertion, other: assertion) -> None:
     '''
     Fold `other` into `keeper` (already found to be the same assertion): the keeper adopts
@@ -559,20 +571,30 @@ def _children(container) -> Iterator[assertion]:
     yield from list(container.edges)
 
 
-def _preorder(container) -> Iterator[assertion]:
+def walk_assertions(container, *, order: str = 'pre', with_parent: bool = False) -> Iterator:
     '''
-    Every assertion nested under `container` (a node or an assertion), depth first, each before its own children,
-    properties before edges at each level. Iterative, so nesting depth is not bounded by the recursion limit. A
-    caller may remove a yielded assertion mid-iteration.
+    Every assertion nested under `container` (a node or an assertion), at any depth, depth first, properties before
+    edges at each level. `order='pre'` yields each assertion before its own nested ones, `'post'` after them.
+    `with_parent=True` yields `(parent, assertion)`, the parent being `container` for its own assertions.
+
+    Iterative, so nesting depth is not bounded by the recursion limit. Each level is snapshotted as it is reached,
+    so a caller may remove a yielded assertion as it goes; in pre-order, what was nested under it is still walked.
     '''
-    stack = [_children(container)]
+    if order not in ('pre', 'post'):
+        raise ValueError(f"order must be 'pre' or 'post', not {order!r}")
+    post = order == 'post'
+    stack = [(container, _children(container))]
     while stack:
-        a = next(stack[-1], None)
+        parent, kids = stack[-1]
+        a = next(kids, None)
         if a is None:
             stack.pop()
-        else:
-            yield a
-            stack.append(_children(a))
+            if post and stack:  # all of `parent`'s nested assertions are done; it isn't `container`
+                yield (stack[-1][0], parent) if with_parent else parent
+            continue
+        if not post:
+            yield (parent, a) if with_parent else a
+        stack.append((a, _children(a)))
 
 
 def _merge_container(container) -> None:
@@ -582,6 +604,7 @@ def _merge_container(container) -> None:
     recursion, so nesting depth is not bounded by the interpreter's recursion limit).
     Order-independent and idempotent: re-running on an already-merged container is a no-op.
     '''
+    # Not walk_assertions: it replaces each level's sets, then walks only the survivors
     stack = [container]
     while stack:
         _merge_children(stack.pop(), stack)
@@ -763,7 +786,7 @@ class graph(MutableMapping):
     def _iter_assertions(self) -> Iterator[assertion]:
         '''Yield every assertion in the graph, at any depth (properties then edges).'''
         for n in self.nodes.values():
-            yield from _preorder(n)
+            yield from walk_assertions(n)
 
     def _rebind_node_targets(self) -> None:
         '''
@@ -773,7 +796,7 @@ class graph(MutableMapping):
         targets that are identified assertions are handled in `_reindex_assertion_ids`.
         '''
         for a in self._iter_assertions():
-            if isinstance(a, edge):
+            if is_edge(a):
                 tgt = a.target
                 if tgt is not None and not isinstance(tgt, assertion):
                     canon = self.nodes.get(tgt.id)
@@ -793,7 +816,7 @@ class graph(MutableMapping):
                 surviving[a.id] = a
         self.assertion_ids = surviving
         for a in self._iter_assertions():
-            if isinstance(a, edge) and isinstance(a.target, assertion) and a.target.id is not None:
+            if is_edge(a) and isinstance(a.target, assertion) and a.target.id is not None:
                 canon = surviving.get(a.target.id)
                 if canon is not None:
                     a.target = canon
@@ -898,38 +921,25 @@ class graph(MutableMapping):
         copies: dict[int, assertion] = {}  # id(original assertion) -> its copy
         late: list[tuple[edge, assertion]] = []  # edges aimed at an assertion: resolved once all exist
 
-        def copy_into(src, dst) -> None:
-            # An explicit stack of (original, copy) containers, not recursion, so depth is unbounded.
-            stack = [(src, dst)]
-            while stack:
-                copy_children(*stack.pop(), stack)
-
-        def copy_children(src, dst, stack: list) -> None:
-            for p in src.properties:
-                np_ = dst.add_property(p.label, p.value, interp=p.interp)
-                register(p, np_)
-                stack.append((p, np_))
-            for e in src.edges:
-                if isinstance(e.target, node):
-                    target = out.nodes.get(e.target.id)
-                    if target is None:  # outside the neighborhood: bare, and so undeclared in this copy
-                        target = out.node(e.target.id)
-                        target._stub = True
-                    ne = dst.add_edge(e.label, target)
-                else:
-                    ne = dst.add_edge(e.label, None)  # placeholder, bound below
-                    late.append((e, ne))
-                register(e, ne)
-                stack.append((e, ne))
-
-        def register(old, new) -> None:
-            copies[id(old)] = new
-            if old.id is not None:
-                out.register_assertion_id(old.id, new)
-            new.interp = old.interp
-
         for nid in included:
-            copy_into(self.nodes[nid], out.nodes[nid])
+            # Pre-order, so the copy of each assertion's parent exists before it does
+            for parent, a in walk_assertions(self.nodes[nid], with_parent=True):
+                dst = copies.get(id(parent), out.nodes[nid])
+                if not is_edge(a):
+                    new = dst.add_property(a.label, a.value, interp=a.interp)
+                elif isinstance(a.target, node):
+                    target = out.nodes.get(a.target.id)
+                    if target is None:  # outside the neighborhood: bare, and so undeclared in this copy
+                        target = out.node(a.target.id)
+                        target._stub = True
+                    new = dst.add_edge(a.label, target)
+                else:
+                    new = dst.add_edge(a.label, None)  # placeholder, bound below
+                    late.append((a, new))
+                copies[id(a)] = new
+                if a.id is not None:
+                    out.register_assertion_id(a.id, new)
+                new.interp = a.interp
         for old, new in late:
             hit = copies.get(id(old.target))
             if hit is None:  # outside the neighborhood: a bare node (shared by every edge that needs it)
@@ -955,7 +965,7 @@ class graph(MutableMapping):
         if self._inbound_index is None or self._inbound_generation != self._generation:
             index: dict = {}
             for a in self._iter_assertions():
-                if isinstance(a, edge) and a.target is not None:
+                if is_edge(a) and a.target is not None:
                     index.setdefault(a.target.id, []).append(a)
             self._inbound_index = index
             self._inbound_generation = self._generation
@@ -1033,7 +1043,7 @@ class graph(MutableMapping):
             return tgt is target
 
         def keep(a) -> bool:
-            if isinstance(a, edge):
+            if is_edge(a):
                 if not want_edges:
                     return False
                 if target is not None and not target_ok(a.target):
@@ -1051,7 +1061,7 @@ class graph(MutableMapping):
                 return False
             return True
 
-        walk = _preorder if deep else _children  # both iterate snapshots: a caller may remove a yielded assertion
+        walk = walk_assertions if deep else _children  # both iterate snapshots: a caller may remove a yielded assertion
 
         # Pick the walk roots. The common case — `origin` is an existing node id — is O(1)
         # and preserves match()'s historical performance; anything else walks every node and
@@ -1097,11 +1107,7 @@ class graph(MutableMapping):
         '''
         for a in self.select(origin=origin, label=label):
             annotations = {p.label: p.value for p in a.properties}  # last value wins for duplicates
-            if isinstance(a, edge):
-                target = a.target.id if a.target is not None else None
-            else:
-                target = a.value
-            yield (a.origin.id, a.label, target, annotations)
+            yield (a.origin.id, a.label, assertion_value(a), annotations)
 
 
 def drop_document_nodes(g: graph, *, force: bool = False) -> list:

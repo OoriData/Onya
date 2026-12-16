@@ -27,7 +27,7 @@ import re
 
 from amara.iri import I
 
-from onya.graph import edge, graph, warn_prefix_clashes
+from onya.graph import assertion_value, graph, warn_prefix_clashes
 from onya.util import namespace_for_curie
 from onya.query import DEFAULT_MIN_SCORE, SearchHit, normalize as query_normalize, rank, score_candidates
 from onya.store import _relational as rel
@@ -237,7 +237,7 @@ class PostgresStore:
         for a in g.select(origin=o, label=lbl):
             if not rel.where_matches_object(a, where):
                 continue
-            target = a.target.id if isinstance(a, edge) else a.value
+            target = assertion_value(a)
             annotations = {p.label: p.value for p in a.properties}
             yield (a.origin.id, a.label, target, annotations)
 

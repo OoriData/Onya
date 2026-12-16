@@ -118,12 +118,12 @@ def unknown_reserved_terms(g) -> dict:
         if local and '/' not in local and '#' not in local and local not in RESERVED:
             found.setdefault(I(str(term)), []).append(use)
 
-    from onya.graph import _preorder  # here, not at the top: onya.graph imports this module
+    from onya.graph import walk_assertions  # here, not at the top: onya.graph imports this module
 
     for n in g.nodes.values():
         for t in n.types:
             check(t, n)
-        for a in _preorder(n):
+        for a in walk_assertions(n):
             check(a.label, a)
     return found
 

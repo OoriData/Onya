@@ -19,6 +19,7 @@ This is structural filtering of one graph, not a security boundary for everythin
 does not cover search over a store, edges into the graph from other graphs, or a digest of the original.
 '''
 
+from onya.graph import is_edge
 from onya.shape import Shapes, load_shapes
 from onya.transient import mark
 
@@ -58,12 +59,14 @@ def redact(g, viewer, policy, *, shapes=None):
     def prune(container) -> bool:
         '''Remove refused assertions under `container`, at every depth; True if anything went.'''
         lost = False
-        stack = [container]  # explicit, not recursion, so nesting depth is unbounded
+        # Explicit, not recursion, so nesting depth is unbounded. Not walk_assertions: it prunes a level, then walks
+        # only what it kept
+        stack = [container]
         while stack:
             c = stack.pop()
             for a in [*c.properties, *c.edges]:
                 if refused(a.label):
-                    (c.remove_edge if hasattr(a, 'target') else c.remove_property)(a)
+                    (c.remove_edge if is_edge(a) else c.remove_property)(a)
                     lost = True
                 else:
                     stack.append(a)

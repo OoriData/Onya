@@ -25,7 +25,7 @@ from typing import Protocol, runtime_checkable
 from amara import iri as _iri
 from amara.iri import I
 
-from onya.graph import _preorder, graph_of
+from onya.graph import graph_of, walk_assertions
 from onya.locations import describe
 from onya.terms import ONYA_INTERP
 
@@ -362,7 +362,7 @@ def _origin_id(assertion):
 
 def _all_assertions(graph):
     for n in graph.nodes.values():
-        yield from _preorder(n)
+        yield from walk_assertions(n)
 
 
 # --- application API (on demand, never ambient) -------------------------------------

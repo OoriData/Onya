@@ -19,6 +19,7 @@ interpretations on purpose.
 
 import hashlib
 
+from onya.graph import is_edge, walk_assertions
 from onya.terms import ONYA_DOCUMENT, ONYA_SOURCE_REL
 
 PREFIX = 'sha256:'
@@ -46,35 +47,23 @@ def _hash(tag: str, *fields, children=()) -> bytes:
     return m.digest()
 
 
-def _assertion(top) -> bytes:
-    '''H(kind, label, value-or-target-id, interp, id, sorted child digests). Merkle: no origin needed.'''
-    # Post-order over an explicit stack, not recursion, so nesting depth is unbounded: an assertion is hashed once
-    # its children have been, and each child's digest is taken (popped) by its parent.
-    done: dict = {}  # id(assertion) -> digest, until its parent takes it
-    stack = [(top, False)]
-    while stack:
-        a, kids_done = stack.pop()
-        kids = (*a.properties, *a.edges)
-        if not kids_done:
-            stack.append((a, True))
-            stack.extend((c, False) for c in kids)
-            continue
-        is_edge = hasattr(a, 'target')
-        payload = str(a.target.id) if is_edge else a.value
-        done[id(a)] = _hash('A', 'e' if is_edge else 'p', str(a.label), payload,
-                            str(a.interp) if a.interp is not None else '', str(a.id) if a.id is not None else '',
-                            children=[done.pop(id(c)) for c in kids])
-    return done[id(top)]
-
-
 def _node(n) -> bytes:
-    '''H(id, sorted types, sorted assertion digests)'''
-    kids = [_assertion(a) for a in (*n.properties, *n.edges)]
-    return _hash('N', str(n.id), *sorted(map(str, n.types)), children=kids)
+    '''
+    H(id, sorted types, sorted assertion digests), each assertion's being H(kind, label, value-or-target-id, interp,
+    id, sorted child digests). Merkle: no origin needed.
+    '''
+    done: dict = {}  # id(assertion) -> digest, until its parent takes it
+    for a in walk_assertions(n, order='post'):  # an assertion after its children
+        edge_ = is_edge(a)
+        done[id(a)] = _hash('A', 'e' if edge_ else 'p', str(a.label), str(a.target.id) if edge_ else a.value,
+                            str(a.interp) if a.interp is not None else '', str(a.id) if a.id is not None else '',
+                            children=[done.pop(id(c)) for c in (*a.properties, *a.edges)])
+    return _hash('N', str(n.id), *sorted(map(str, n.types)), children=list(done.values()))
 
 
 def _strip(container, labels: set) -> None:
     '''Drop assertions labelled with anything in `labels`, at every depth (their nested ones go too).'''
+    # Not walk_assertions: it replaces each level's sets, then walks only what it kept
     stack = [container]
     while stack:
         c = stack.pop()
