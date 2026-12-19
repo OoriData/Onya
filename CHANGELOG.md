@@ -6,11 +6,13 @@ For interim changes not yet earmarked for a particular release, can use this hea
 ## [Unreleased]
 -->
 
-## [0.8.0] Unreleased
+## [0.8.0] `onya.graph.walk_assertions`. Qualified cardinality. `onya.circum` is a package.
 
 ### Added
 
 - **`onya.graph.walk_assertions(container, *, order='pre', with_parent=False)`: every assertion nested under a node or an assertion, at any depth** (#98). Depth first, properties before edges at each level; `order='post'` gives each assertion after its nested ones, and `with_parent=True` gives `(parent, assertion)` pairs. It doesn't recurse, so depth is unbounded, and a caller may remove what it's given as it goes. Also `is_edge(a)` and `assertion_value(a)` (an edge's target id or a property's value). Onya's own walkers (`select(deep=True)`, `digest`, `shape`, `interp`, `ordering`, `terms`, `subgraph` and `copy`, and the stores' `where=` matching) now use these, with no change in what they return. The walks that rewrite each level as they go (`merge`, `redact`, the digest's exclusions, the Literate writer, the stores' write path) keep their own loops.
+
+- **Qualified cardinality: `@Constraint` counts only the values that match** (#102, first part). `@cardinality: 1..*` on `contributor` was satisfied by an illustrator. Now `# book-has-an-author [@Constraint]` with `* @on -> contributor`, `* @where:` (with `* role: author` nested under it) and `* @cardinality: 1..*` requires an author. `* @where -> acme-press` counts edges to that node, with or without nested conditions. Conditions are equality on what is nested directly under each value, with no expression language. It checks the nodes of the `@on` property's `@appliesTo` classes, reports a `cardinality` finding naming the constraint, and takes `@severity` (`error` by default). `@Constraint`, `@on` and `@where` are new reserved terms of the shape layer. `Shapes.constraints` holds them, and `validate_against_store` reads them from the store with the other declarations. Edge-based targeting (`@targetObjectsOf`), the rest of #102, is to come.
 
 ### Changed
 

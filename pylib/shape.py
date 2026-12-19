@@ -38,14 +38,15 @@ from onya.locations import describe
 from onya.ordering import OrderingError, ordered, stamps
 from onya.terms import (
     ONYA, ONYA_APPLIESTO, ONYA_AS, ONYA_ATTRIBUTE, ONYA_CARDINALITY, ONYA_CIRCUMQUERY, ONYA_CLASS, ONYA_CLOSED,
-    ONYA_DEPRECATED, ONYA_DOCUMENT, ONYA_LABEL, ONYA_ONEOF, ONYA_ORDERED, ONYA_PROPERTY, ONYA_QUALIFIER, ONYA_RANGE,
-    ONYA_REPLACEDBY, ONYA_SENSITIVITY, ONYA_SEVERITY, ONYA_SUBCLASSOF,
+    ONYA_CONSTRAINT, ONYA_DEPRECATED, ONYA_DOCUMENT, ONYA_LABEL, ONYA_ON, ONYA_ONEOF, ONYA_ORDERED, ONYA_PROPERTY,
+    ONYA_QUALIFIER, ONYA_RANGE, ONYA_REPLACEDBY, ONYA_SENSITIVITY, ONYA_SEVERITY, ONYA_SUBCLASSOF, ONYA_WHERE,
     unknown_reserved_terms,
 )
 
 SEVERITIES = ('error', 'warning')
 _CARDINALITY = re.compile(r'^(?:(\d+)(?:\.\.(\d+|\*))?|\*)$')
-_META = frozenset(map(str, (ONYA_CLASS, ONYA_PROPERTY, ONYA_DOCUMENT)))  # nodes that are not instance data
+# Nodes that are not instance data
+_META = frozenset(map(str, (ONYA_CLASS, ONYA_PROPERTY, ONYA_CONSTRAINT, ONYA_DOCUMENT)))
 
 
 def parse_cardinality(text: str) -> tuple[int, int | None]:
@@ -134,15 +135,37 @@ class PropertyShape:
     replaced_by: tuple = ()  # ids named by `@replacedBy`
 
 
+@dataclass
+class ConstraintShape:
+    '''A qualified cardinality: how many of a node's `on` values must match `@where`.'''
+    id: object
+    on: str  # the label IRI whose values it counts (a declared property, with `@appliesTo`)
+    cardinality: tuple  # (min, max or None), per node, of the values that match
+    target: str | None = None  # `@where -> X`: only edges to X match
+    conditions: frozenset = frozenset()  # (label, is an edge, value or target id): a match has each nested under it
+    severity: str = 'error'
+
+    def matches(self, a) -> bool:
+        if self.target is not None and not (is_edge(a) and str(a.target.id) == self.target):
+            return False
+        return self.conditions <= _facts(a)
+
+
+def _facts(a) -> frozenset:
+    '''What is nested directly under assertion `a`, as `@where` conditions are written.'''
+    return frozenset((str(b.label), is_edge(b), str(assertion_value(b))) for b in (*a.properties, *a.edges))
+
+
 class Shapes:
     '''
-    Compiled shape declarations: `classes` and `properties`, keyed by id (a property's id is its
-    label IRI), and `problems`, the findings for declarations that couldn't be read. Build one with
+    Compiled shape declarations: `classes`, `properties` and `constraints`, keyed by id (a property's id
+    is its label IRI), and `problems`, the findings for declarations that couldn't be read. Build one with
     `load_shapes(g)`; `validate` does so itself when given a graph.
     '''
     def __init__(self):
         self.classes: dict = {}
         self.properties: dict = {}
+        self.constraints: dict = {}
         self.problems: list = []
 
     def closure(self, types) -> set:
@@ -188,7 +211,7 @@ def _listed(n, term, problem=None) -> tuple:
 
 
 def load_shapes(g) -> Shapes:
-    '''Read the `@Class` and `@Property` declarations in `g`. Malformed ones become `problems`, not errors.'''
+    '''Read the `@Class`, `@Property` and `@Constraint` declarations in `g`. Malformed ones become `problems`.'''
     sh = Shapes()
     where = getattr(g, 'locate', lambda obj: None)
 
@@ -220,9 +243,12 @@ def load_shapes(g) -> Shapes:
             problem(n, 'bad_shape', ONYA_DEPRECATED, f'a declaration has at most one @deprecated, found {notes}')
         return (notes[0] if notes else '') if (notes or replaced) else None, replaced
 
+    constraints = []
     for n in g.nodes.values():
         types = {str(t) for t in n.types}
         labels = n.values(ONYA_LABEL)
+        if str(ONYA_CONSTRAINT) in types:
+            constraints.append(n)
         if str(ONYA_CLASS) in types:
             sh.classes[str(n.id)] = ClassShape(
                 n.id, labels[0] if labels else None, _targets(n, ONYA_SUBCLASSOF), flag(n, ONYA_CLOSED), severity(n),
@@ -259,7 +285,41 @@ def load_shapes(g) -> Shapes:
             if p.range and (p.interp is not None or p.one_of):
                 problem(n, 'bad_shape', ONYA_RANGE, '@range makes a property an edge, which has no @as or @oneOf')
             sh.properties[str(n.id)] = p
+    for n in constraints:  # once every property is read: `@on` names one
+        c = _constraint(n, sh, problem)
+        if c is not None:
+            c.severity = severity(n)
+            sh.constraints[str(n.id)] = c
     return sh
+
+
+def _constraint(n, sh, problem) -> ConstraintShape | None:
+    '''The `@Constraint` declared by node `n`, or None after reporting why it can't be read.'''
+    on, card = list(n.getedge(ONYA_ON)), n.values(ONYA_CARDINALITY)
+    where = [*n.getprop(ONYA_WHERE), *n.getedge(ONYA_WHERE)]
+    if len(on) != 1:
+        problem(n, 'bad_shape', ONYA_ON, f'a @Constraint needs one @on -> a @Property, found {len(on)}')
+        return None
+    pid = str(on[0].target.id)
+    p = sh.properties.get(pid)
+    if p is None or not p.applies_to:
+        why = 'no @Property declares it' if p is None else 'its @Property has no @appliesTo, so no node is checked'
+        problem(n, 'bad_shape', ONYA_ON, f'@on -> {pid}: {why}', on[0])
+        return None
+    if len(card) != 1:
+        problem(n, 'bad_shape', ONYA_CARDINALITY, f'a @Constraint needs one @cardinality, found {card}')
+        return None
+    try:
+        span = parse_cardinality(card[0])
+    except ValueError as e:
+        problem(n, 'bad_shape', ONYA_CARDINALITY, str(e), next(iter(n.getprop(ONYA_CARDINALITY))))
+        return None
+    w = where[0] if len(where) == 1 else None
+    if w is None or not (is_edge(w) or (not w.value and _facts(w))):
+        problem(n, 'bad_shape', ONYA_WHERE, 'a @Constraint needs one @where: `* @where -> X` (edges to X), or '
+                '`* @where:` with the conditions nested under it', w)
+        return None
+    return ConstraintShape(n.id, pid, span, str(w.target.id) if is_edge(w) else None, _facts(w))
 
 
 def _deprecation_detail(what: str, shape) -> str:
@@ -322,6 +382,25 @@ def validate(g, shapes=None, *, registry: InterpretationRegistry = DEFAULT, dang
     for p in sh.properties.values():
         for c in p.applies_to:
             by_class.setdefault(c, []).append(p)
+    constrained: dict = {}  # class id -> constraints on the properties that name it
+    for c in sh.constraints.values():
+        for cls in sh.properties[c.on].applies_to:
+            constrained.setdefault(cls, []).append(c)
+
+    def count(n, used, pid, p, span, sev, matching=None):
+        '''A cardinality finding if `n` has too few or too many of `pid`'s values (only those `matching`, if given).'''
+        # A circum value isn't in the graph to count, unless this is a view that looked for it on this node
+        if p.circum and not (is_view and sidecar_of.get(pid) in asked(n) and pid not in failed):
+            return
+        found = used.get(pid, [])
+        if matching is not None:
+            found = [a for a in found if matching.matches(a)]
+        lo, hi = span
+        have = _count(found)
+        if have < lo or (hi is not None and have > hi):
+            declared = f'{lo}' if hi == lo else f'{lo}..{"*" if hi is None else hi}'
+            which = '' if matching is None else f' matching {matching.id}'
+            add(sev, 'cardinality', n, pid, f'has {have}{which}, declared {declared}', found[0] if found else None)
 
     for n in g.nodes.values():
         if {str(t) for t in n.types} & _META:
@@ -370,17 +449,10 @@ def validate(g, shapes=None, *, registry: InterpretationRegistry = DEFAULT, dang
         # What the node's classes require of labels it may not use at all, and cardinality
         applicable = {str(p.id): p for c in closure for p in by_class.get(c, ())}
         for pid, p in applicable.items():
-            if p.cardinality is None:
-                continue
-            # A circum value isn't in the graph to count, unless this is a view that looked for it on this node
-            if p.circum and not (is_view and sidecar_of.get(pid) in asked(n) and pid not in failed):
-                continue
-            lo, hi = p.cardinality
-            found = used.get(pid, [])
-            count = _count(found)
-            if count < lo or (hi is not None and count > hi):
-                span = f'{lo}' if hi == lo else f'{lo}..{"*" if hi is None else hi}'
-                add(p.severity, 'cardinality', n, pid, f'has {count}, declared {span}', found[0] if found else None)
+            if p.cardinality is not None:
+                count(n, used, pid, p, p.cardinality, p.severity)
+        for c in {str(c.id): c for cls in closure for c in constrained.get(cls, ())}.values():
+            count(n, used, c.on, sh.properties[c.on], c.cardinality, c.severity, c)
         closed = [sh.classes[c] for c in sorted(closure) if c in sh.classes and sh.classes[c].closed]
         if closed:
             for label, found in used.items():
@@ -582,8 +654,8 @@ async def validate_against_store(fragment, store, names, *, shapes=None, registr
 
     names -- the stored graph, or several (an authored and a runtime graph): their union is the base. A name with
         no graph yet is skipped, so a runtime graph that does not exist is not an error.
-    shapes -- a graph or `Shapes`, else the declarations stored in `names` (read as just the `@Class` and `@Property`
-        nodes, not the whole graph). Pass a loaded `Shapes` when checking many fragments.
+    shapes -- a graph or `Shapes`, else the declarations stored in `names` (read as just the `@Class`, `@Property` and
+        `@Constraint` nodes, not the whole graph). Pass a loaded `Shapes` when checking many fragments.
 
     A store with `subgraph` (SQLite, PostgreSQL) hands back only the neighborhood the fragment needs. One without
     (the file store) has to read the whole of each named graph: still correct, just not bounded by the fragment.
@@ -606,7 +678,7 @@ async def validate_against_store(fragment, store, names, *, shapes=None, registr
         if shapes is None:  # the declarations only: they are few, and the base is not
             if not isinstance(store, SearchStore):
                 raise ValueError('this store cannot list its @Class and @Property nodes: pass shapes=')
-            decl = {str(i) for n in present for t in (ONYA_CLASS, ONYA_PROPERTY)
+            decl = {str(i) for n in present for t in (ONYA_CLASS, ONYA_PROPERTY, ONYA_CONSTRAINT)
                     async for i in store.nodes_by_type(n, t)}
             shapes = load_shapes(await _stored_neighborhood(store, present, decl, 0, OverlayReadStore))
         base = await _stored_neighborhood(store, present, roots, 1, OverlayReadStore)

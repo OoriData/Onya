@@ -58,6 +58,16 @@ It is a layer in the sense of SPEC § Reserved vocabulary. The terms below are d
 | `@replacedBy -> X` | either | What supersedes it: a `@Class` or `@Property` (repeat for several). On its own, it also marks the declaration deprecated. |
 | `@sensitivity: level` | property | How sensitive its values are: a string from the application's own vocabulary (`partner`, `clinical`). Nothing in validation reads it; [`redact`](#withholding-sensitive-properties-redact) asks a policy about it. The same term the circum layer puts on a `@Sidecar`. |
 
+A `@Constraint` node counts only some of a property's values; see [Counting some values](#counting-some-values-constraint).
+
+| Term | On | Meaning |
+|---|---|---|
+| `@Constraint` | type | Declares a qualified cardinality (the node's id names it in findings). |
+| `@on -> P` | constraint | The `@Property` whose values it counts. `P` must declare `@appliesTo`: its classes are the nodes checked. |
+| `@where` | constraint | Which values count: `* @where -> X` (edges to `X`), or `* @where:` with nothing after the colon; either with conditions nested under it. |
+| `@cardinality: m` | constraint | How many distinct matching values or targets a node has. |
+| `@severity: s` | constraint | As for a property; `error` by default. |
+
 Other layers add terms to the same declarations. The circum layer reads `@circumQuery` (the values are held in a sidecar), `@qualifier` and `@attribute` (nested labels that tell a property's values apart, or ride along), and `@table` / `@column` (names); see [design-circum.md](design-circum.md). Shapes themselves ignore them.
 
 **One `@Property` for values and edges.** `@range` makes it an edge; `@as` or `@oneOf` make it a value; declaring both is a malformed declaration. That follows Onya's property/edge duality and avoids a class explosion of property kinds.
@@ -91,6 +101,35 @@ Onya labels mean one thing wherever they appear, so a declared property's value 
 - **What is checked nested:** `@range` and `@oneOf` (findings `range` and `one_of`, with `nested under <parent label>: ` at the start of `detail`, the offending line, and the node whose assertion holds it), and deprecation (above). An assertion's own `@as` was already checked at every depth. A declaration's *default* `@as` still applies only to a node's own values.
 - **What is not:** `@appliesTo` and `@cardinality` speak of a node and its class, and a nested assertion has neither, so they stay with a node's own assertions. A property declared `@appliesTo -> Person` with `@cardinality: 1` is still required on each Person node, and a nested use of it neither satisfies nor breaks that. For a label that is only ever nested, declare it without them.
 - **Not supported:** a declaration that depends on its parent (`role` is a Role only under `assigned`, and something else under `owner`). A label has one declaration. If you need context-dependent shapes, give the labels different names.
+
+## Counting some values: `@Constraint`
+
+`@cardinality` on a property counts all of a node's values, so `contributor` declared `1..*` is satisfied by an illustrator. A `@Constraint` counts only the values that match its `@where`:
+
+```
+# contributor [@Property]
+* @appliesTo -> Book
+* @range -> Person
+* @qualifier: role
+
+# book-has-an-author [@Constraint]
+* @on -> contributor
+* @where:
+    * role: author
+* @cardinality: 1..*
+
+# on-staff [@Constraint]
+* @on -> memberOf
+* @where -> acme-press
+* @cardinality: 1
+* @severity: warning
+```
+
+- **What matches.** With `@where -> X`, a value matches if it is an edge to `X`. Each assertion nested under `@where` is a condition, and a value matches if the same label, with the same value (or edge to the same target), is nested directly under it. A value must meet every condition. That is equality only: no operators, and no expression to parse.
+- **Where it is checked.** On every node of the `@on` property's `@appliesTo` classes (subclass-closed), as that property's own `@cardinality` is. The constraint adds no targeting of its own.
+- **What it reports.** A `cardinality` finding on the `@on` label, with `has 0 matching <constraint id>, declared 1..*`. The property's own `@cardinality`, if it has one, is still checked separately.
+- **Several constraints on one property** are independent: one for authors (`1..*`), another for editors (`0..1`).
+- **Malformed** (a `bad_shape` finding, and the constraint is not checked): no `@on`, or more than one; an `@on` that no `@Property` declares, or whose `@Property` has no `@appliesTo`; no `@cardinality`, or an unreadable one; no `@where`, more than one, a `@where` with a value after the colon, or an empty `* @where:` with no conditions under it.
 
 ## Deprecating a term
 
@@ -160,7 +199,7 @@ for f in report.findings:
 | kind | example |
 |---|---|
 | `applies_to` | `jobTitle` used on a node that is only an `Org` |
-| `cardinality` | `name` has 2 values, declared `1` (or has none) |
+| `cardinality` | `name` has 2 values, declared `1` (or has none); or, for a `@Constraint`, `has 0 matching book-has-an-author` |
 | `range` | `knows` target `acme` is not a `Person` (subclass-closed), or an edge where a value is declared, or the reverse |
 | `one_of` | `status: dormant`, not in `{active, closed}` |
 | `as` | `age: "a year"` fails `@as: integer`; also an assertion's own `@as`, at any depth |
@@ -285,6 +324,7 @@ For readers who know SHACL. This is documentation, not an implementation: no SHA
 | `@as: integer` | `sh:datatype xsd:integer` (value kind and checking are by interpretation) |
 | `@oneOf: v` (repeated) | `sh:in (v ...)` |
 | `@cardinality: n..m` | `sh:minCount n` / `sh:maxCount m` |
+| `@Constraint` with `@on`, `@where`, `@cardinality` | `sh:qualifiedValueShape` with `sh:qualifiedMinCount` / `sh:qualifiedMaxCount` |
 | `@closed: true` | `sh:closed true` |
 | `@severity: warning` | `sh:severity sh:Warning` |
 | any-of `@appliesTo` / `@range` | `sh:or` |

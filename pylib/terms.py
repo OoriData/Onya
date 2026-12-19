@@ -53,6 +53,9 @@ ONYA_CLOSED = ONYA('closed')  # @closed: true on a Class: undeclared labels are 
 ONYA_SEVERITY = ONYA('severity')  # @severity: error | warning
 ONYA_DEPRECATED = ONYA('deprecated')  # @deprecated: guidance string, on a @Class or @Property: don't use it
 ONYA_REPLACEDBY = ONYA('replacedBy')  # @replacedBy -> a @Class or @Property that supersedes the declared one
+ONYA_CONSTRAINT = ONYA('Constraint')  # type of a qualified cardinality: how many of a property's values must match
+ONYA_ON = ONYA('on')  # @on -> the @Property whose values a @Constraint counts
+ONYA_WHERE = ONYA('where')  # @where (-> X), conditions nested under it: which values a @Constraint counts
 ONYA_TABLE = ONYA('table')  # @table: override a derived table name (onya.circum)
 ONYA_COLUMN = ONYA('column')  # @column: override a derived column name (onya.circum)
 # The circum layer's read side (see onya.circum): sidecars are declared as nodes, and circum properties point at them
@@ -95,7 +98,7 @@ reserve('core',
         'type')  # the type relation: reserved, with no behavior defined yet
 reserve('ordering', 'ordering', 'ordered')  # onya.ordering (not core: see SPEC, Reserved vocabulary)
 reserve('shape', 'Class', 'Property', 'label', 'subClassOf', 'appliesTo', 'range', 'cardinality', 'oneOf',
-        'closed', 'severity', 'deprecated', 'replacedBy')  # onya.shape
+        'closed', 'severity', 'deprecated', 'replacedBy', 'Constraint', 'on', 'where')  # onya.shape
 reserve('circum', 'table', 'column', 'Sidecar', 'System', 'system', 'circumQuery', 'queryDetail', 'sensitivity',
         'retention', 'qualifier', 'attribute')  # onya.circum
 

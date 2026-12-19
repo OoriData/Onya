@@ -20,7 +20,7 @@ from onya.circum.extract import _utc
 from onya.graph import graph, is_edge
 from onya.shape import Finding, PropertyShape, Shapes, load_shapes
 from onya.terms import (
-    ONYA_ASOF, ONYA_CIRCUMQUERY, ONYA_CLASS, ONYA_DOCUMENT, ONYA_LABEL, ONYA_METHOD_REL, ONYA_PROPERTY,
+    ONYA_ASOF, ONYA_CIRCUMQUERY, ONYA_CLASS, ONYA_CONSTRAINT, ONYA_DOCUMENT, ONYA_LABEL, ONYA_METHOD_REL, ONYA_PROPERTY,
     ONYA_QUERYDETAIL, ONYA_REASON, ONYA_RETENTION, ONYA_SENSITIVITY, ONYA_SIDECAR, ONYA_SOURCE_REL, ONYA_SYSTEM,
     ONYA_SYSTEM_REL, ONYA_TABLE, ONYA_TRANSIENT,
 )
@@ -28,7 +28,8 @@ from onya.transient import TransientError
 from onya.util import local_name as _local
 
 _SIDECAR, _CIRCUMQUERY = str(ONYA_SIDECAR), str(ONYA_CIRCUMQUERY)
-_DECLARATIONS = frozenset(map(str, (ONYA_CLASS, ONYA_PROPERTY, ONYA_SIDECAR, ONYA_SYSTEM, ONYA_DOCUMENT)))
+_DECLARATIONS = frozenset(map(str, (ONYA_CLASS, ONYA_PROPERTY, ONYA_CONSTRAINT, ONYA_SIDECAR, ONYA_SYSTEM,
+                                    ONYA_DOCUMENT)))
 
 
 class CircumAccessDenied(CircumError):

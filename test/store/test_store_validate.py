@@ -82,3 +82,25 @@ async def test_a_store_with_subgraph_never_reads_the_whole_graph(store, backend,
     monkeypatch.setattr(store, 'get', no_get)
     r = await validate_against_store(frag('# ify [Person]\n* name: Ify\n* knows -> chuks\n'), store, BASE_NAME)
     assert r.findings == []
+
+
+async def test_a_stored_constraint_is_read_with_the_shapes(store):
+    # The declarations are read from the store by type: `@Constraint` nodes too, `@where`'s nested conditions intact
+    await store.put(BASE_NAME, parse(BASE + '''
+# old-friend [@Constraint]
+* @on -> knows
+* @where:
+  * since: 2020
+* @cardinality: 1..*
+
+# chuks [Student]
+* knows -> nameless
+  * since: 2020
+'''))  # chuks, an edge target the fragment names, meets it
+    late = await validate_against_store(frag('# ify [Person]\n* name: Ify\n* knows -> chuks\n  * since: 2024\n'),
+                                        store, BASE_NAME)
+    assert [(f.kind, f.detail) for f in late.findings] == [
+        ('cardinality', 'has 0 matching http://e.o/old-friend, declared 1..*')]
+    ok = await validate_against_store(frag('# ify [Person]\n* name: Ify\n* knows -> chuks\n  * since: 2020\n'),
+                                      store, BASE_NAME)
+    assert ok.findings == []
